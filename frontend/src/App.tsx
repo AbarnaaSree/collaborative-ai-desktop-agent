@@ -317,7 +317,9 @@ function App() {
     }
   }
 
-  async function handleMonitorAction(action: 'start' | 'stop') {
+  async function handleMonitorAction(
+    action: 'start' | 'pause' | 'resume' | 'stop',
+  ) {
     if (!token || !selectedMonitorUid) return
 
     setMonitorActionError('')
@@ -875,6 +877,36 @@ function App() {
                           )?.status === 'failed'
                           ? 'Restart Monitor'
                           : 'Start Monitor'}
+                    </button>
+
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => handleMonitorAction('pause')}
+                      disabled={
+                        !selectedMonitorUid ||
+                        monitorActionLoading ||
+                        monitorSessions.find(
+                          (session) => session.session_uid === selectedMonitorUid,
+                        )?.status !== 'running'
+                      }
+                    >
+                      Pause Monitor
+                    </button>
+
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => handleMonitorAction('resume')}
+                      disabled={
+                        !selectedMonitorUid ||
+                        monitorActionLoading ||
+                        monitorSessions.find(
+                          (session) => session.session_uid === selectedMonitorUid,
+                        )?.status !== 'paused'
+                      }
+                    >
+                      Resume Monitor
                     </button>
 
                     <button
