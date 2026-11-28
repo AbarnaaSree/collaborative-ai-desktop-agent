@@ -720,7 +720,56 @@ function App() {
           0,
         ) / responseTimeChecks.length
       : null
+  const handleExportMonitorCsv = () => {
+    if (!selectedMonitorUid || monitorHistory.length === 0) {
+      return
+    }
 
+    const headers = [
+      'Website URL',
+      'Available',
+      'HTTP Status',
+      'Response Time (ms)',
+      'Checked At',
+    ]
+
+    const rows = monitorHistory.map((check) => [
+      check.url,
+      check.is_available ? 'Available' : 'Unavailable',
+      check.status_code ?? '',
+      check.response_time_ms ?? '',
+      check.checked_at,
+    ])
+
+    const escapeCsvValue = (value: string | number | boolean) => {
+      let text = String(value)
+
+      if (/^[=+\-@]/.test(text)) {
+        text = `'${text}`
+      }
+
+      return `"${text.replace(/"/g, '""')}"`
+    }
+
+    const csvContent = [headers, ...rows]
+      .map((row) => row.map(escapeCsvValue).join(','))
+      .join('\r\n')
+
+    const blob = new Blob(['\uFEFF', csvContent], {
+      type: 'text/csv;charset=utf-8;',
+    })
+
+    const downloadUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+
+    link.href = downloadUrl
+    link.download = `website-monitor-${selectedMonitorUid.slice(0, 8)}.csv`
+
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(downloadUrl)
+  }
   const selectedAgent = agents.find(
     (agent) => agent.id === selectedAgentId,
   )
@@ -948,6 +997,17 @@ function App() {
                       }
                     >
                       Stop Monitor
+                    </button>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={handleExportMonitorCsv}
+                      disabled={
+                        !selectedMonitorUid ||
+                        monitorHistory.length === 0
+                      }
+                    >
+                      Export CSV
                     </button>
                   </div>
                 </div>
