@@ -130,3 +130,58 @@ def test_execute_session_pauses_and_resumes(monkeypatch):
     session_runner.execute_session("session-1", stop_event)
 
     assert check_count == 2
+
+def test_execute_session_marks_failed_on_unexpected_error(monkeypatch):
+    failed_sessions = []
+
+    class FakeSession:
+        status = "running"
+        agent_type = "website_monitor"
+        task_config = {
+            "url": "https://example.com",
+            "interval_seconds": 5,
+        }
+
+    class FakeQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def first(self):
+            return FakeSession()
+
+    class FakeDB:
+        def query(self, *args, **kwargs):
+            return FakeQuery()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+
+    def raise_unexpected_error(session_uid):
+        raise RuntimeError("Unexpected status lookup failure")
+
+    monkeypatch.setattr(
+        session_runner,
+        "get_session_status",
+        raise_unexpected_error,
+    )
+
+    monkeypatch.setattr(
+        session_runner,
+        "mark_session_failed",
+        lambda session_uid, message: failed_sessions.append(
+            (session_uid, message)
+        ),
+    )
+
+    session_runner.execute_session("session-1", Event())
+
+    assert failed_sessions == [
+        ("session-1", "Unexpected status lookup failure")
+    ]
+

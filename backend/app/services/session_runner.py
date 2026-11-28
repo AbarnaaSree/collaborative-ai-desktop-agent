@@ -124,6 +124,13 @@ def mark_session_failed(
     finally:
         db.close()
 
+def get_session_status_safely(session_uid: str) -> str | None:
+    """Read session status and mark the session failed if lookup errors."""
+    try:
+        return get_session_status(session_uid)
+    except Exception as error:
+        mark_session_failed(session_uid, str(error))
+        return None
 
 def execute_session(
     session_uid: str,
@@ -171,7 +178,10 @@ def execute_session(
     while True:
         if stop_event is not None and stop_event.is_set():
             return
-        status = get_session_status(session_uid)
+        status = get_session_status_safely(session_uid)
+
+        if status is None:
+            return
 
         if status is None or status in {
             "stopped",
@@ -198,7 +208,10 @@ def execute_session(
         while time.monotonic() - wait_started < interval:
             if stop_event is not None and stop_event.is_set():
                 return
-            status = get_session_status(session_uid)
+            status = get_session_status_safely(session_uid)
+
+            if status is None:
+                return
 
             if status is None or status in {
                 "stopped",
