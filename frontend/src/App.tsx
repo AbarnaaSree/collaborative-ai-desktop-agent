@@ -695,6 +695,32 @@ function App() {
         metricsHistory.length
       : null
 
+  const totalMonitorChecks = monitorHistory.length
+
+  const availableMonitorChecks = monitorHistory.filter(
+    (check) => check.is_available,
+  ).length
+
+  const unavailableMonitorChecks =
+    totalMonitorChecks - availableMonitorChecks
+
+  const monitorAvailability =
+    totalMonitorChecks > 0
+      ? (availableMonitorChecks / totalMonitorChecks) * 100
+      : null
+
+  const responseTimeChecks = monitorHistory.filter(
+    (check) => check.response_time_ms !== null,
+  )
+
+  const averageMonitorResponseTime =
+    responseTimeChecks.length > 0
+      ? responseTimeChecks.reduce(
+          (total, check) => total + check.response_time_ms!,
+          0,
+        ) / responseTimeChecks.length
+      : null
+
   const selectedAgent = agents.find(
     (agent) => agent.id === selectedAgentId,
   )
@@ -1047,6 +1073,49 @@ function App() {
                     No website checks have been recorded for this session yet.
                   </p>
                 )}
+              {selectedMonitorUid && monitorHistory.length > 0 && (
+                <div className="metric-grid">
+                  <MetricCard
+                    title="Total Checks"
+                    value={String(totalMonitorChecks)}
+                    change="Recorded checks"
+                    icon="◉"
+                    color="purple"
+                  />
+
+                  <MetricCard
+                    title="Availability"
+                    value={
+                      monitorAvailability !== null
+                        ? `${monitorAvailability.toFixed(1)}%`
+                        : '—'
+                    }
+                    change={`${availableMonitorChecks} checks available`}
+                    icon="✓"
+                    color="green"
+                  />
+
+                  <MetricCard
+                    title="Unavailable"
+                    value={String(unavailableMonitorChecks)}
+                    change="Failed checks"
+                    icon="△"
+                    color="orange"
+                  />
+
+                  <MetricCard
+                    title="Avg Response"
+                    value={
+                      averageMonitorResponseTime !== null
+                        ? `${averageMonitorResponseTime.toFixed(0)} ms`
+                        : '—'
+                    }
+                    change="Successful response measurements"
+                    icon="↗"
+                    color="blue"
+                  />
+                </div>
+              )}
 
               {monitorHistory.length > 0 && (
                 <div className="table-wrap">
