@@ -78,8 +78,24 @@ interface WebsiteMonitorSession {
   session_uid: string
   name: string
   agent_type: string
+  task_config: {
+    url?: string
+    interval_seconds?: number
+    [key: string]: unknown
+  }
+  result: {
+    is_available?: boolean
+    status_code?: number | null
+    response_time_ms?: number | null
+    error_message?: string | null
+    checked_at?: string
+    [key: string]: unknown
+  } | null
   status: string
   created_at: string
+  started_at: string | null
+  last_activity_at: string | null
+  completed_at: string | null
 }
 
 interface WebsiteMonitorCheck {
@@ -720,6 +736,9 @@ function App() {
           0,
         ) / responseTimeChecks.length
       : null
+  const selectedMonitorSession = monitorSessions.find(
+    (session) => session.session_uid === selectedMonitorUid,
+  )
   const handleExportMonitorCsv = () => {
     if (!selectedMonitorUid || monitorHistory.length === 0) {
       return
@@ -1133,6 +1152,118 @@ function App() {
                     No website checks have been recorded for this session yet.
                   </p>
                 )}
+              {selectedMonitorSession && (
+                <div className="panel monitor-session-details">
+                  <div className="panel-header">
+                    <div>
+                      <p className="eyebrow">SESSION REPORT</p>
+                      <h2>{selectedMonitorSession.name}</h2>
+                      <p className="subtitle">
+                        Details and latest result for this monitoring session.
+                      </p>
+                    </div>
+
+                    <span className={`status-badge ${selectedMonitorSession.status}`}>
+                      {selectedMonitorSession.status}
+                    </span>
+                  </div>
+
+                  <div className="metric-grid">
+                    <MetricCard
+                      title="Website"
+                      value={selectedMonitorSession.task_config?.url ?? '—'}
+                      change="Target URL"
+                      icon="◎"
+                      color="blue"
+                    />
+
+                    <MetricCard
+                      title="Check Interval"
+                      value={
+                        selectedMonitorSession.task_config?.interval_seconds != null
+                          ? `${selectedMonitorSession.task_config.interval_seconds} sec`
+                          : '—'
+                      }
+                      change="Between checks"
+                      icon="◷"
+                      color="purple"
+                    />
+
+                    <MetricCard
+                      title="Session Started"
+                      value={
+                        selectedMonitorSession.started_at
+                          ? new Date(
+                              selectedMonitorSession.started_at,
+                            ).toLocaleString()
+                          : 'Not started'
+                      }
+                      change="Start time"
+                      icon="▶"
+                      color="green"
+                    />
+
+                    <MetricCard
+                      title="Last Activity"
+                      value={
+                        selectedMonitorSession.last_activity_at
+                          ? new Date(
+                              selectedMonitorSession.last_activity_at,
+                            ).toLocaleString()
+                          : 'No activity yet'
+                      }
+                      change="Latest session activity"
+                      icon="↻"
+                      color="orange"
+                    />
+                  </div>
+
+                  {selectedMonitorSession.result?.error_message && (
+                    <div className="login-error">
+                      {selectedMonitorSession.result.error_message}
+                    </div>
+                  )}
+
+                  <div className="monitor-session-meta">
+                    <p>
+                      <strong>Created:</strong>{' '}
+                      {new Date(
+                        selectedMonitorSession.created_at,
+                      ).toLocaleString()}
+                    </p>
+
+                    <p>
+                      <strong>Completed:</strong>{' '}
+                      {selectedMonitorSession.completed_at
+                        ? new Date(
+                            selectedMonitorSession.completed_at,
+                          ).toLocaleString()
+                        : 'Not completed'}
+                    </p>
+
+                    <p>
+                      <strong>Latest result:</strong>{' '}
+                      {selectedMonitorSession.result?.is_available === true
+                        ? 'Website available'
+                        : selectedMonitorSession.result?.is_available === false
+                          ? 'Website unavailable'
+                          : 'No result yet'}
+                    </p>
+
+                    <p>
+                      <strong>Latest HTTP status:</strong>{' '}
+                      {selectedMonitorSession.result?.status_code ?? '—'}
+                    </p>
+
+                    <p>
+                      <strong>Latest response time:</strong>{' '}
+                      {selectedMonitorSession.result?.response_time_ms != null
+                        ? `${selectedMonitorSession.result.response_time_ms} ms`
+                        : '—'}
+                    </p>
+                  </div>
+                </div>
+              )}
               {selectedMonitorUid && monitorHistory.length > 0 && (
                 <div className="metric-grid">
                   <MetricCard
