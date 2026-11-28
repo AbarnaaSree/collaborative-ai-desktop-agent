@@ -16,30 +16,29 @@ class SessionWorkerManager:
         with self._lock:
             existing = self._workers.get(session_uid)
 
-        if existing is not None:
-            thread, stop_event = existing
+            if existing is not None:
+                thread, stop_event = existing
 
-            if thread.is_alive():
-                if not stop_event.is_set():
-                    return False
+                if thread.is_alive():
+                    if not stop_event.is_set():
+                        return False
 
-                # Wait for a previously stopped worker to exit.
-                thread.join()
+                    # Wait for a previously stopped worker to exit.
+                    thread.join()
 
-        stop_event = Event()
+            stop_event = Event()
 
-        thread = Thread(
-            target=execute_session,
-            args=(session_uid, stop_event),
-            name=f"session-worker-{session_uid}",
-            daemon=True,
-        )
+            thread = Thread(
+                target=execute_session,
+                args=(session_uid, stop_event),
+                name=f"session-worker-{session_uid}",
+                daemon=True,
+            )
 
-        with self._lock:
             self._workers[session_uid] = (thread, stop_event)
+            thread.start()
 
-        thread.start()
-        return True
+            return True
 
     def stop(self, session_uid: str) -> None:
         """Signal a worker to stop."""

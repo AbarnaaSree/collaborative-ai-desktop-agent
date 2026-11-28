@@ -1,7 +1,9 @@
 from threading import Event
 
-from app.services import session_worker_manager as worker_manager_module
+from threading import Barrier, Event, Lock, Thread
 
+from app.services import session_worker_manager as worker_manager_module
+from app.services.session_worker_manager import SessionWorkerManager
 
 def test_start_worker_and_ignore_duplicate_start(monkeypatch):
     manager = worker_manager_module.SessionWorkerManager()
@@ -110,3 +112,55 @@ def test_stopped_worker_can_be_restarted(monkeypatch):
 
     assert second_finished.is_set()
     assert call_count == 2
+
+def test_concurrent_start_creates_only_one_worker(monkeypatch):
+    manager = SessionWorkerManager()
+
+    start_barrier = Barrier(8)
+    worker_started = Event()
+    calls_lock = Lock()
+    results_lock = Lock()
+
+    call_count = 0
+    results = []
+
+    def fake_execute_session(session_uid, stop_event):
+        nonlocal call_count
+
+        with calls_lock:
+            call_count += 1
+
+        worker_started.set()
+        stop_event.wait()
+
+    monkeypatch.setattr(
+        "app.services.session_worker_manager.execute_session",
+        fake_execute_session,
+    )
+
+    def call_start():
+        start_barrier.wait()
+        result = manager.start("session-1")
+
+        with results_lock:
+            results.append(result)
+
+    callers = [
+        Thread(target=call_start)
+        for _ in range(8)
+    ]
+
+    for caller in callers:
+        caller.start()
+
+    for caller in callers:
+        caller.join(timeout=3)
+        assert not caller.is_alive()
+
+    assert results.count(True) == 1
+    assert results.count(False) == 7
+    assert worker_started.wait(timeout=2)
+
+    manager.stop_all_and_wait()
+
+    assert call_count == 1
