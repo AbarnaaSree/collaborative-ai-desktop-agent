@@ -466,6 +466,8 @@ def test_website_monitor_session_saves_result(client, monkeypatch):
     assert data["result"]["response_time_ms"] == 123.45
     assert data["result"]["checked_at"] is not None
     assert data["completed_at"] is None
+    assert data["last_activity_at"] is not None
+
 
     db = session_runner.SessionLocal()
 
@@ -661,3 +663,80 @@ def test_failed_session_can_be_restarted(client):
     assert response.json()["status"] == "running"
     assert response.json()["started_at"] is not None
     assert response.json()["completed_at"] is None
+
+def test_execute_website_monitor_check_saves_dns_failure(
+    client,
+    monkeypatch,
+):
+    token = register_and_login_session_user(
+        client,
+        "dns-failure@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "DNS Failure Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+
+    async def fake_check_website(url):
+        return {
+            "url": url,
+            "is_available": False,
+            "status_code": None,
+            "response_time_ms": None,
+            "error_message": "Temporary DNS failure",
+            "checked_at": datetime.now(timezone.utc),
+        }
+
+    monkeypatch.setattr(
+        session_runner,
+        "check_website",
+        fake_check_website,
+    )
+
+    saved = session_runner.execute_website_monitor_check(
+        session_uid,
+        "https://example.com",
+    )
+    assert saved is True
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["status"] == "running"
+    assert data["result"]["is_available"] is False
+    assert data["result"]["status_code"] is None
+    assert data["result"]["error_message"] == "Temporary DNS failure"
+    assert data["last_activity_at"] is not None
+
+    history_response = client.get(
+        f"/api/v1/sessions/{session_uid}/history",
+        headers=headers,
+    )
+    assert history_response.status_code == 200
+
+    history = history_response.json()
+
+    assert len(history) == 1
+    assert history[0]["is_available"] is False
+    assert history[0]["status_code"] is None
+    assert history[0]["error_message"] == "Temporary DNS failure"
