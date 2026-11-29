@@ -143,6 +143,35 @@ function normalizeHealth(status: string): string {
 function formatBytesToGB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
+function formatDateTime(value: string | null): string {
+  if (!value) return 'N/A'
+
+  // Backend timestamps without timezone information are stored in UTC.
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  const utcValue = hasTimezone ? value : `${value}Z`
+
+  const date = new Date(utcValue)
+
+  if (Number.isNaN(date.getTime())) return 'Invalid date'
+
+  return date.toLocaleString()
+}
+
+function formatTime(value: string): string {
+  if (!value) return ''
+
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  const utcValue = hasTimezone ? value : `${value}Z`
+
+  const date = new Date(utcValue)
+
+  if (Number.isNaN(date.getTime())) return ''
+
+  return date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
 
 function App() {
   const [activeNav, setActiveNav] = useState('Overview')
@@ -1193,9 +1222,7 @@ function App() {
                       title="Session Started"
                       value={
                         selectedMonitorSession.started_at
-                          ? new Date(
-                              selectedMonitorSession.started_at,
-                            ).toLocaleString()
+                          ? formatDateTime(selectedMonitorSession.started_at)
                           : 'Not started'
                       }
                       change="Start time"
@@ -1207,9 +1234,7 @@ function App() {
                       title="Last Activity"
                       value={
                         selectedMonitorSession.last_activity_at
-                          ? new Date(
-                              selectedMonitorSession.last_activity_at,
-                            ).toLocaleString()
+                          ? formatDateTime(selectedMonitorSession.last_activity_at)
                           : 'No activity yet'
                       }
                       change="Latest session activity"
@@ -1227,18 +1252,12 @@ function App() {
                   <div className="monitor-session-meta">
                     <p>
                       <strong>Created:</strong>{' '}
-                      {new Date(
-                        selectedMonitorSession.created_at,
-                      ).toLocaleString()}
+                      {formatDateTime(selectedMonitorSession.created_at)}
                     </p>
 
                     <p>
                       <strong>Completed:</strong>{' '}
-                      {selectedMonitorSession.completed_at
-                        ? new Date(
-                            selectedMonitorSession.completed_at,
-                          ).toLocaleString()
-                        : 'Not completed'}
+                      {formatDateTime(selectedMonitorSession.completed_at)}
                     </p>
 
                     <p>
@@ -1335,7 +1354,7 @@ function App() {
                               : '—'}
                           </td>
                           <td>
-                            {new Date(check.checked_at).toLocaleString()}
+                            {formatDateTime(check.checked_at)}
                           </td>
                         </tr>
                       ))}
@@ -1375,7 +1394,7 @@ function App() {
                       <strong>{activity.event_type}</strong>
                       <p>{activity.message}</p>
                       <small>
-                        {new Date(activity.created_at).toLocaleString()}
+                        {formatDateTime(activity.created_at)}
                       </small>
                     </div>
                   </div>
@@ -1496,20 +1515,13 @@ function App() {
 
                     <XAxis
                       dataKey="recorded_at"
-                      tickFormatter={(value) =>
-                        new Date(value).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                      }
+                      tickFormatter={(value) => formatTime(String(value))}
                     />
 
                     <YAxis domain={[0, 100]} unit="%" />
 
                     <Tooltip
-                      labelFormatter={(value) =>
-                        new Date(String(value)).toLocaleString()
-                      }
+                      labelFormatter={(value) => formatDateTime(String(value))}
                       formatter={(value) => [
                         `${Number(value).toFixed(1)}%`,
                       ]}
@@ -1795,7 +1807,7 @@ function App() {
                           <strong>{activity.event_type}</strong>
                           <p>{activity.message}</p>
                           <small>
-                            {new Date(activity.created_at).toLocaleString()}
+                            {formatDateTime(activity.created_at)}
                           </small>
                         </div>
                       </div>
@@ -1989,7 +2001,7 @@ function App() {
                       <tbody>
                         {[...metricsHistory].reverse().slice(0, 10).map((item) => (
                           <tr key={item.id}>
-                            <td>{new Date(item.recorded_at).toLocaleString()}</td>
+                            <td>{formatDateTime(item.recorded_at)}</td>
                             <td>{item.cpu_usage.toFixed(1)}%</td>
                             <td>{item.memory_usage.toFixed(1)}%</td>
                             <td>{item.disk_usage.toFixed(1)}%</td>
@@ -2023,7 +2035,7 @@ function App() {
                           <strong>{activity.event_type}</strong>
                           <p>{activity.message}</p>
                           <small>
-                            {new Date(activity.created_at).toLocaleString()}
+                            {formatDateTime(activity.created_at)}
                           </small>
                         </div>
                       </div>
@@ -2041,9 +2053,7 @@ function App() {
             </span>
             <span>
               {dashboard?.metrics?.recorded_at
-                ? `Metrics recorded: ${new Date(
-                    dashboard.metrics.recorded_at,
-                  ).toLocaleString()}`
+                ? `Metrics recorded: ${formatDateTime(dashboard.metrics.recorded_at)}`
                 : 'Waiting for agent metrics'}
             </span>
           </footer>
