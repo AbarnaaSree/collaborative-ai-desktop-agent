@@ -31,7 +31,19 @@ async def lifespan(app: FastAPI):
     )
 
     for session_uid in session_uids:
-        session_worker_manager.start(session_uid)
+        try:
+            started = session_worker_manager.start(session_uid)
+
+            if not started:
+                print(
+                    f"Session worker was not started: {session_uid}"
+                )
+
+        except Exception as error:
+            print(
+                f"Failed to restore session {session_uid}: {error}"
+            )
+            continue
 
     yield
 
