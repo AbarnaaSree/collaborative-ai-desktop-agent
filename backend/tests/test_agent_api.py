@@ -2755,3 +2755,192 @@ def test_user_can_only_get_their_own_command_status(client):
     )
 
     assert other_response.status_code == 404
+
+
+def test_submit_empty_process_snapshot_api(client):
+    """Allow submitting and retrieving an empty process snapshot."""
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "emptyprocess@example.com",
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    response = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json={"processes": []},
+    )
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["snapshot_uid"]
+    assert data["process_count"] == 0
+
+    latest = client.get(
+        "/api/v1/agents/processes/latest",
+        headers=headers,
+    )
+
+    assert latest.status_code == 200
+    latest_data = latest.json()
+    assert latest_data["snapshot_uid"] == data["snapshot_uid"]
+    assert latest_data["process_count"] == 0
+    assert latest_data["processes"] == []
+
+
+def test_get_empty_process_snapshot_by_uid_api(client):
+    """Retrieve an existing empty snapshot by its UID."""
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "emptyprocessuid@example.com",
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    submission = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json={"processes": []},
+    )
+
+    assert submission.status_code == 201
+    snapshot_uid = submission.json()["snapshot_uid"]
+
+    response = client.get(
+        f"/api/v1/agents/processes/{snapshot_uid}",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["snapshot_uid"] == snapshot_uid
+    assert data["process_count"] == 0
+    assert data["processes"] == []
+
+
+def test_empty_process_snapshot_is_included_in_history(client):
+    """Include empty snapshots in process snapshot history."""
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "emptyprocesshistory@example.com",
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    populated = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json=sample_process_snapshot_payload(),
+    )
+
+    empty = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json={"processes": []},
+    )
+
+    assert populated.status_code == 201
+    assert empty.status_code == 201
+
+    response = client.get(
+        "/api/v1/agents/processes/history",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    history = response.json()
+
+    assert len(history) == 2
+    assert history[0]["snapshot_uid"] == empty.json()["snapshot_uid"]
+    assert history[0]["process_count"] == 0
+    assert history[1]["snapshot_uid"] == populated.json()["snapshot_uid"]
+    assert history[1]["process_count"] == 2
+
+
+def test_compare_populated_snapshot_with_empty_snapshot(client):
+    """Identify all processes as terminated when comparing with an empty snapshot."""
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "emptyprocesscompare@example.com",
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    populated = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json=sample_process_snapshot_payload(),
+    )
+
+    empty = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json={"processes": []},
+    )
+
+    assert populated.status_code == 201
+    assert empty.status_code == 201
+
+    response = client.get(
+        "/api/v1/agents/processes/compare",
+        headers=headers,
+        params={
+            "first_snapshot_uid": populated.json()["snapshot_uid"],
+            "second_snapshot_uid": empty.json()["snapshot_uid"],
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert data["added_processes"] == []
+    assert sorted(
+        process["pid"] for process in data["removed_processes"]
+    ) == [1234, 5678]
+    assert data["changed_processes"] == []
+    assert data["unchanged_processes"] == []
+
+
+def test_compare_empty_snapshot_with_populated_snapshot(client):
+    """Identify all processes as added when comparing from an empty snapshot."""
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "emptyprocesscompareadded@example.com",
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    empty = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json={"processes": []},
+    )
+
+    populated = client.post(
+        "/api/v1/agents/processes",
+        headers=headers,
+        json=sample_process_snapshot_payload(),
+    )
+
+    assert empty.status_code == 201
+    assert populated.status_code == 201
+
+    response = client.get(
+        "/api/v1/agents/processes/compare",
+        headers=headers,
+        params={
+            "first_snapshot_uid": empty.json()["snapshot_uid"],
+            "second_snapshot_uid": populated.json()["snapshot_uid"],
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+
+    assert sorted(
+        process["pid"] for process in data["added_processes"]
+    ) == [1234, 5678]
+    assert data["removed_processes"] == []
+    assert data["changed_processes"] == []
+    assert data["unchanged_processes"] == []

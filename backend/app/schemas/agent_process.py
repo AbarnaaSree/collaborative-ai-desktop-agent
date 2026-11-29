@@ -19,7 +19,7 @@ class AgentProcessCreate(BaseModel):
 class AgentProcessSnapshotCreate(BaseModel):
     """A batch of processes collected during one monitoring snapshot."""
 
-    processes: list[AgentProcessCreate] = Field(min_length=1, max_length=2000)
+    processes: list[AgentProcessCreate] = Field(max_length=2000)
 
 
 class AgentProcessSnapshotResponse(BaseModel):

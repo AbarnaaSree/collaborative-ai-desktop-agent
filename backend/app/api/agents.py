@@ -51,8 +51,10 @@ from app.schemas.agent_process import (
 from app.services.agent_process_service import (
     compare_process_snapshots,
     get_latest_process_snapshot,
+    get_latest_process_snapshot_record,
     get_process_snapshot_history,
     get_process_snapshot_by_uid,
+    get_process_snapshot_record_by_uid,
     store_process_snapshot,
 )
 from app.schemas.agent_command import (
@@ -496,6 +498,7 @@ def submit_process_snapshot(
         process_count=process_count,
     )
 
+
 @router.get(
     "/processes/latest",
     response_model=AgentProcessSnapshotDetailResponse,
@@ -507,23 +510,27 @@ def latest_process_snapshot(
 ):
     """Retrieve the latest process snapshot for the authenticated agent."""
 
-    processes = get_latest_process_snapshot(
+    snapshot_record = get_latest_process_snapshot_record(
         db=db,
         agent_id=current_agent.id,
     )
 
-    if not processes:
+    if snapshot_record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No process snapshot found",
         )
 
-    latest_process = processes[0]
+    processes = get_process_snapshot_by_uid(
+        db=db,
+        agent_id=current_agent.id,
+        snapshot_uid=snapshot_record.snapshot_uid,
+    ) or []
 
     return AgentProcessSnapshotDetailResponse(
-        snapshot_uid=latest_process.snapshot_uid,
-        recorded_at=latest_process.recorded_at,
-        process_count=len(processes),
+        snapshot_uid=snapshot_record.snapshot_uid,
+        recorded_at=snapshot_record.recorded_at,
+        process_count=snapshot_record.process_count,
         processes=[
             AgentProcessResponse(
                 pid=process.pid,
@@ -538,6 +545,7 @@ def latest_process_snapshot(
             for process in processes
         ],
     )
+
 
 @router.get(
     "/processes/history",
@@ -592,6 +600,7 @@ def compare_agent_process_snapshots(
 
     return AgentProcessSnapshotComparisonResponse(**result)
 
+
 @router.get(
     "/processes/{snapshot_uid}",
     response_model=AgentProcessSnapshotDetailResponse,
@@ -604,22 +613,28 @@ def get_process_snapshot(
 ):
     """Retrieve a specific process snapshot for the authenticated agent."""
 
-    processes = get_process_snapshot_by_uid(
+    snapshot_record = get_process_snapshot_record_by_uid(
         db=db,
         agent_id=current_agent.id,
         snapshot_uid=str(snapshot_uid),
     )
 
-    if not processes:
+    if snapshot_record is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Process snapshot not found",
         )
 
+    processes = get_process_snapshot_by_uid(
+        db=db,
+        agent_id=current_agent.id,
+        snapshot_uid=str(snapshot_uid),
+    ) or []
+
     return AgentProcessSnapshotDetailResponse(
-        snapshot_uid=processes[0].snapshot_uid,
-        recorded_at=processes[0].recorded_at,
-        process_count=len(processes),
+        snapshot_uid=snapshot_record.snapshot_uid,
+        recorded_at=snapshot_record.recorded_at,
+        process_count=snapshot_record.process_count,
         processes=[
             AgentProcessResponse(
                 pid=process.pid,
@@ -634,6 +649,7 @@ def get_process_snapshot(
             for process in processes
         ],
     )
+
 
 @router.get(
     "/commands/pending",

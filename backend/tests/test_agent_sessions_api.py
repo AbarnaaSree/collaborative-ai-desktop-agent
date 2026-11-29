@@ -10,8 +10,15 @@ from app.core.database import Base, get_db
 from app.services import session_runner
 from datetime import datetime, timedelta, timezone
 
-from app.models import AgentSession, WebsiteMonitorCheck
+from app.models import (
+    AgentSession,
+    WebsiteMonitorCheck,
+    ProcessMonitorEvent,
+)
 from app.api import agent_sessions as agent_sessions_api
+from app.models import AgentProcessSnapshot
+from app.schemas.agent_process import AgentProcessSnapshotCreate
+from app.services.agent_process_service import store_process_snapshot
 
 @pytest.fixture
 def client(monkeypatch):
@@ -57,6 +64,7 @@ def client(monkeypatch):
     app.dependency_overrides[get_db] = override_get_db
 
     with TestClient(app) as test_client:
+        test_client.testing_session_local = TestingSessionLocal
         yield test_client
 
     app.dependency_overrides.clear()
@@ -85,6 +93,24 @@ def register_and_login_session_user(client, email):
     assert login.status_code == 200
 
     return login.json()["access_token"]
+
+
+def register_session_test_agent(client, user_token):
+    """Register a desktop agent for session tests."""
+
+    response = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "name": "Session Test Agent",
+            "hostname": "SESSION-TEST-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+        },
+    )
+
+    assert response.status_code == 201
+    return response.json()["id"]
 
 
 def test_create_agent_session_api(client):
@@ -241,7 +267,7 @@ def create_test_session(client, token, name="Lifecycle Test Session"):
     assert response.status_code == 201
     return response.json()["session_uid"]
 
-def test_get_running_website_monitor_sessions(client):
+def test_get_running_monitor_sessions(client):
     token = register_and_login_session_user(
         client,
         "recovery-test@example.com",
@@ -252,6 +278,20 @@ def test_get_running_website_monitor_sessions(client):
         token,
         name="Running Monitor",
     )
+    process_session = create_process_monitor_test_session(
+        client,
+        token,
+        name="Running Process Monitor",
+    )
+
+    process_running_uid = process_session["session_uid"]
+
+    response = client.post(
+        f"/api/v1/sessions/{process_running_uid}/start",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
 
     created_uid = create_test_session(
         client,
@@ -304,10 +344,8 @@ def test_get_running_website_monitor_sessions(client):
     )
     assert response.status_code == 200
 
-    running_sessions = (
-        session_runner.get_running_website_monitor_sessions()
-    )
-
+    running_sessions = session_runner.get_running_monitor_sessions()
+    assert process_running_uid in running_sessions
     assert running_uid in running_sessions
     assert created_uid not in running_sessions
     assert paused_uid not in running_sessions
@@ -778,3 +816,758 @@ def test_execute_website_monitor_check_saves_dns_failure(
     assert history[0]["is_available"] is False
     assert history[0]["status_code"] is None
     assert history[0]["error_message"] == "Temporary DNS failure"
+
+
+def test_create_process_monitor_session_api(client):
+    token = register_and_login_session_user(
+        client, "process-monitor@example.com"
+    )
+    agent_id = register_session_test_agent(client, token)
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Process Monitor",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 201
+    data = response.json()
+
+    assert data["agent_type"] == "process_monitor"
+    assert data["agent_id"] == agent_id
+    assert data["task_config"] == {
+        "interval_seconds": 10,
+        "monitor_cpu": True,
+        "monitor_memory": True,
+        "monitor_health": True,
+        "track_new_processes": True,
+        "track_terminated_processes": True,
+    }
+    assert data["status"] == "created"
+
+
+def test_process_monitor_requires_agent_id_api(client):
+    token = register_and_login_session_user(
+        client, "process-no-agent@example.com"
+    )
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Process Monitor",
+            "agent_type": "process_monitor",
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_process_monitor_rejects_invalid_interval_api(client):
+    token = register_and_login_session_user(
+        client, "process-invalid-interval@example.com"
+    )
+    agent_id = register_session_test_agent(client, token)
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Invalid Interval",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {"interval_seconds": 2},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_process_monitor_rejects_invalid_boolean_api(client):
+    token = register_and_login_session_user(
+        client, "process-invalid-boolean@example.com"
+    )
+    agent_id = register_session_test_agent(client, token)
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Invalid Boolean",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {"monitor_cpu": "yes"},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_process_monitor_rejects_unknown_config_key_api(client):
+    token = register_and_login_session_user(
+        client, "process-unknown-config@example.com"
+    )
+    agent_id = register_session_test_agent(client, token)
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Unknown Config",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {"unknown_option": True},
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def create_process_monitor_test_session(client, token, name="Process Monitor API Test"):
+    """Create a process-monitor session for API tests."""
+
+    agent_id = register_session_test_agent(client, token)
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": name,
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 201
+    return response.json()
+
+
+def test_process_monitor_events_returns_empty_list(client):
+    token = register_and_login_session_user(
+        client, "process-events-empty@example.com"
+    )
+
+    session = create_process_monitor_test_session(client, token)
+    start_response = client.post(
+        f"/api/v1/sessions/{session['session_uid']}/start",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert start_response.status_code == 200
+
+    response = client.get(
+        f"/api/v1/sessions/{session['session_uid']}/process-events",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []
+
+
+def test_process_monitor_events_returns_newest_first(client):
+    token = register_and_login_session_user(
+        client, "process-events-order@example.com"
+    )
+
+    session = create_process_monitor_test_session(client, token)
+    session_id = session["id"]
+
+    now = datetime.now(timezone.utc)
+
+    db = session_runner.SessionLocal()
+
+    try:
+        db.add_all([
+            ProcessMonitorEvent(
+                session_id=session_id,
+                event_type="process_started",
+                pid=1001,
+                process_name="first.exe",
+                process_create_time=100.0,
+                previous_data=None,
+                current_data={"cpu_percent": 5.0},
+                recorded_at=now - timedelta(seconds=20),
+            ),
+            ProcessMonitorEvent(
+                session_id=session_id,
+                event_type="process_changed",
+                pid=1002,
+                process_name="second.exe",
+                process_create_time=200.0,
+                previous_data={"cpu_percent": 5.0},
+                current_data={"cpu_percent": 15.0},
+                recorded_at=now - timedelta(seconds=10),
+            ),
+            ProcessMonitorEvent(
+                session_id=session_id,
+                event_type="process_terminated",
+                pid=1003,
+                process_name="third.exe",
+                process_create_time=300.0,
+                previous_data={"cpu_percent": 10.0},
+                current_data=None,
+                recorded_at=now,
+            ),
+        ])
+
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        f"/api/v1/sessions/{session['session_uid']}/process-events",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+
+    events = response.json()
+
+    assert len(events) == 3
+    assert events[0]["event_type"] == "process_terminated"
+    assert events[1]["event_type"] == "process_changed"
+    assert events[2]["event_type"] == "process_started"
+
+
+def test_process_monitor_events_support_pagination(client):
+    token = register_and_login_session_user(
+        client, "process-events-pagination@example.com"
+    )
+
+    session = create_process_monitor_test_session(client, token)
+    session_id = session["id"]
+
+    now = datetime.now(timezone.utc)
+
+    db = session_runner.SessionLocal()
+
+    try:
+        for index in range(3):
+            db.add(
+                ProcessMonitorEvent(
+                    session_id=session_id,
+                    event_type="process_started",
+                    pid=2000 + index,
+                    process_name=f"process{index}.exe",
+                    process_create_time=400.0 + index,
+                    previous_data=None,
+                    current_data={"cpu_percent": 5.0},
+                    recorded_at=now + timedelta(seconds=index),
+                )
+            )
+
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        f"/api/v1/sessions/{session['session_uid']}/process-events"
+        "?limit=2&offset=1",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+
+    events = response.json()
+
+    assert len(events) == 2
+    assert events[0]["pid"] == 2001
+    assert events[1]["pid"] == 2000
+
+
+def test_website_monitor_cannot_access_process_events(client):
+    token = register_and_login_session_user(
+        client, "wrong-process-event-type@example.com"
+    )
+
+    session = create_test_session(
+        client,
+        token,
+        name="Website Monitor",
+    )
+
+    response = client.get(
+        f"/api/v1/sessions/{session}/process-events",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 400
+
+
+def test_other_user_cannot_access_process_monitor_events(client):
+    owner_token = register_and_login_session_user(
+        client, "process-event-owner@example.com"
+    )
+
+    other_token = register_and_login_session_user(
+        client, "process-event-other@example.com"
+    )
+
+    session = create_process_monitor_test_session(
+        client,
+        owner_token,
+    )
+
+    response = client.get(
+        f"/api/v1/sessions/{session['session_uid']}/process-events",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session not found"
+
+def test_process_monitor_establishes_baseline_without_events(client):
+    token = register_and_login_session_user(
+        client,
+        "process-baseline@example.com",
+    )
+    session = create_process_monitor_test_session(client, token)
+    start_response = client.post(
+        f"/api/v1/sessions/{session['session_uid']}/start",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert start_response.status_code == 200
+
+    TestingSessionLocal = client.testing_session_local
+    db = TestingSessionLocal()
+
+    try:
+        snapshot = AgentProcessSnapshotCreate(
+            processes=[
+                {
+                    "pid": 101,
+                    "name": "python.exe",
+                    "status": "running",
+                    "cpu_percent": 10.0,
+                    "memory_rss": 1024,
+                    "create_time": 1000.0,
+                    "health_status": "healthy",
+                    "health_reasons": [],
+                }
+            ]
+        )
+
+        snapshot_uid, process_count = store_process_snapshot(
+            db,
+            session["agent_id"],
+            snapshot,
+        )
+
+        snapshot_record = (
+            db.query(AgentProcessSnapshot)
+            .filter(
+                AgentProcessSnapshot.snapshot_uid == snapshot_uid
+            )
+            .first()
+        )
+
+    finally:
+        db.close()
+
+    assert process_count == 1
+    assert session_runner.establish_process_monitor_baseline(
+        session["session_uid"],
+        snapshot_record,
+    )
+
+    db = TestingSessionLocal()
+
+    try:
+        saved_session = (
+            db.query(AgentSession)
+            .filter(
+                AgentSession.session_uid == session["session_uid"]
+            )
+            .first()
+        )
+
+        assert saved_session.result["baseline_snapshot_uid"] == snapshot_uid
+        assert saved_session.result["last_snapshot_id"] == snapshot_record.id
+        assert saved_session.result["total_events"] == 0
+
+        events = (
+            db.query(ProcessMonitorEvent)
+            .filter(
+                ProcessMonitorEvent.session_id == saved_session.id
+            )
+            .all()
+        )
+
+        assert events == []
+
+    finally:
+        db.close()
+
+def test_process_monitor_persists_snapshot_events(client):
+    token = register_and_login_session_user(
+        client,
+        "process-events-flow@example.com",
+    )
+    session = create_process_monitor_test_session(client, token)
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session['session_uid']}/start",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert start_response.status_code == 200
+
+    TestingSessionLocal = client.testing_session_local
+    db = TestingSessionLocal()
+
+    try:
+        # First snapshot: establish the baseline.
+        baseline = AgentProcessSnapshotCreate(
+            processes=[
+                {
+                    "pid": 101,
+                    "name": "python.exe",
+                    "status": "running",
+                    "cpu_percent": 10.0,
+                    "memory_rss": 1024,
+                    "create_time": 1000.0,
+                },
+                {
+                    "pid": 102,
+                    "name": "node.exe",
+                    "status": "running",
+                    "cpu_percent": 5.0,
+                    "memory_rss": 2048,
+                    "create_time": 2000.0,
+                },
+            ]
+        )
+
+        store_process_snapshot(db, session["agent_id"], baseline)
+
+        assert session_runner.execute_process_monitor_poll(
+            session["session_uid"]
+        )
+
+        # Second snapshot: process 102 terminates,
+        # process 103 starts, and process 101 changes.
+        current = AgentProcessSnapshotCreate(
+            processes=[
+                {
+                    "pid": 101,
+                    "name": "python.exe",
+                    "status": "running",
+                    "cpu_percent": 30.0,
+                    "memory_rss": 4096,
+                    "create_time": 1000.0,
+                },
+                {
+                    "pid": 103,
+                    "name": "java.exe",
+                    "status": "running",
+                    "cpu_percent": 15.0,
+                    "memory_rss": 3072,
+                    "create_time": 3000.0,
+                },
+            ]
+        )
+
+        store_process_snapshot(db, session["agent_id"], current)
+
+    finally:
+        db.close()
+
+    assert session_runner.execute_process_monitor_poll(
+        session["session_uid"]
+    )
+
+    db = TestingSessionLocal()
+
+    try:
+        saved_session = (
+            db.query(AgentSession)
+            .filter(
+                AgentSession.session_uid == session["session_uid"]
+            )
+            .first()
+        )
+
+        events = (
+            db.query(ProcessMonitorEvent)
+            .filter(
+                ProcessMonitorEvent.session_id == saved_session.id
+            )
+            .all()
+        )
+
+        event_types = {event.event_type for event in events}
+
+        assert event_types == {
+            "process_started",
+            "process_terminated",
+            "process_changed",
+        }
+
+        assert saved_session.result["total_events"] == 3
+        assert saved_session.result["current_process_count"] == 2
+        assert saved_session.result["total_snapshots"] == 1
+
+    finally:
+        db.close()
+
+def test_process_monitor_detects_all_processes_terminated(client):
+    token = register_and_login_session_user(
+        client,
+        "process-empty-snapshot@example.com",
+    )
+    session = create_process_monitor_test_session(client, token)
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session['session_uid']}/start",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert start_response.status_code == 200
+
+    TestingSessionLocal = client.testing_session_local
+    db = TestingSessionLocal()
+
+    try:
+        baseline = AgentProcessSnapshotCreate(
+            processes=[
+                {
+                    "pid": 101,
+                    "name": "python.exe",
+                    "status": "running",
+                    "cpu_percent": 10.0,
+                    "memory_rss": 1024,
+                    "create_time": 1000.0,
+                },
+                {
+                    "pid": 102,
+                    "name": "node.exe",
+                    "status": "running",
+                    "cpu_percent": 5.0,
+                    "memory_rss": 2048,
+                    "create_time": 2000.0,
+                },
+            ]
+        )
+
+        store_process_snapshot(db, session["agent_id"], baseline)
+
+        assert session_runner.execute_process_monitor_poll(
+            session["session_uid"]
+        )
+
+        # The next snapshot contains zero processes.
+        empty_snapshot = AgentProcessSnapshotCreate(processes=[])
+
+        snapshot_uid, process_count = store_process_snapshot(
+            db,
+            session["agent_id"],
+            empty_snapshot,
+        )
+
+        assert process_count == 0
+
+    finally:
+        db.close()
+
+    assert session_runner.execute_process_monitor_poll(
+        session["session_uid"]
+    )
+
+    db = TestingSessionLocal()
+
+    try:
+        saved_session = (
+            db.query(AgentSession)
+            .filter(
+                AgentSession.session_uid == session["session_uid"]
+            )
+            .first()
+        )
+
+        events = (
+            db.query(ProcessMonitorEvent)
+            .filter(
+                ProcessMonitorEvent.session_id == saved_session.id
+            )
+            .all()
+        )
+
+        terminated = [
+            event for event in events
+            if event.event_type == "process_terminated"
+        ]
+
+        assert len(terminated) == 2
+        assert {event.pid for event in terminated} == {101, 102}
+        assert saved_session.result["current_process_count"] == 0
+        assert saved_session.result["total_events"] == 2
+        assert saved_session.result["last_snapshot_uid"] == snapshot_uid
+
+    finally:
+        db.close()
+
+def test_process_monitor_does_not_duplicate_processed_events(client):
+    token = register_and_login_session_user(
+        client,
+        "process-no-duplicates@example.com",
+    )
+    session = create_process_monitor_test_session(client, token)
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session['session_uid']}/start",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert start_response.status_code == 200
+
+    TestingSessionLocal = client.testing_session_local
+    db = TestingSessionLocal()
+
+    try:
+        baseline = AgentProcessSnapshotCreate(
+            processes=[
+                {
+                    "pid": 101,
+                    "name": "python.exe",
+                    "status": "running",
+                    "cpu_percent": 10.0,
+                    "memory_rss": 1024,
+                    "create_time": 1000.0,
+                }
+            ]
+        )
+
+        store_process_snapshot(db, session["agent_id"], baseline)
+
+        assert session_runner.execute_process_monitor_poll(
+            session["session_uid"]
+        )
+
+        current = AgentProcessSnapshotCreate(processes=[])
+
+        store_process_snapshot(db, session["agent_id"], current)
+
+    finally:
+        db.close()
+
+    assert session_runner.execute_process_monitor_poll(
+        session["session_uid"]
+    )
+
+    # Poll again without creating another snapshot.
+    assert session_runner.execute_process_monitor_poll(
+        session["session_uid"]
+    )
+
+    db = TestingSessionLocal()
+
+    try:
+        saved_session = (
+            db.query(AgentSession)
+            .filter(
+                AgentSession.session_uid == session["session_uid"]
+            )
+            .first()
+        )
+
+        events = (
+            db.query(ProcessMonitorEvent)
+            .filter(
+                ProcessMonitorEvent.session_id == saved_session.id
+            )
+            .all()
+        )
+
+        assert len(events) == 1
+        assert events[0].event_type == "process_terminated"
+        assert saved_session.result["total_events"] == 1
+        assert saved_session.result["total_snapshots"] == 1
+
+    finally:
+        db.close()
+
+def test_process_monitor_processes_multiple_snapshots_in_order(client):
+    token = register_and_login_session_user(
+        client,
+        "process-multiple-snapshots@example.com",
+    )
+    session = create_process_monitor_test_session(client, token)
+
+    headers = {"Authorization": f"Bearer {token}"}
+    response = client.post(
+        f"/api/v1/sessions/{session['session_uid']}/start",
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    TestingSessionLocal = client.testing_session_local
+    db = TestingSessionLocal()
+
+    try:
+        def save_snapshot(pids):
+            snapshot = AgentProcessSnapshotCreate(
+                processes=[
+                    {
+                        "pid": pid,
+                        "name": f"process-{pid}.exe",
+                        "status": "running",
+                        "cpu_percent": 10.0,
+                        "memory_rss": 1024,
+                        "create_time": float(pid * 1000),
+                    }
+                    for pid in pids
+                ]
+            )
+            return store_process_snapshot(
+                db, session["agent_id"], snapshot
+            )[0]
+
+        # Establish baseline.
+        save_snapshot([101])
+        assert session_runner.execute_process_monitor_poll(
+            session["session_uid"]
+        )
+
+        # Upload two snapshots without polling between them.
+        save_snapshot([101, 102])
+        latest_uid = save_snapshot([101, 102, 103])
+
+    finally:
+        db.close()
+
+    assert session_runner.execute_process_monitor_poll(
+        session["session_uid"]
+    )
+
+    db = TestingSessionLocal()
+
+    try:
+        saved_session = (
+            db.query(AgentSession)
+            .filter(
+                AgentSession.session_uid == session["session_uid"]
+            )
+            .first()
+        )
+
+        events = (
+            db.query(ProcessMonitorEvent)
+            .filter(
+                ProcessMonitorEvent.session_id == saved_session.id
+            )
+            .order_by(ProcessMonitorEvent.id.asc())
+            .all()
+        )
+
+        assert [event.pid for event in events] == [102, 103]
+        assert saved_session.result["total_snapshots"] == 2
+        assert saved_session.result["total_events"] == 2
+        assert saved_session.result["last_snapshot_uid"] == latest_uid
+
+    finally:
+        db.close()

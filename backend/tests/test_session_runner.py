@@ -430,3 +430,155 @@ def test_execute_session_continues_after_unavailable_website(monkeypatch):
     assert check_count == 2
     assert recorded_results[0]["is_available"] is False
     assert recorded_results[1]["is_available"] is True
+
+from types import SimpleNamespace
+
+
+def make_process(
+    pid,
+    name="python.exe",
+    create_time=1000.0,
+    status="running",
+    cpu_percent=10.0,
+    memory_rss=1024,
+    health_status="healthy",
+    health_reasons=None,
+):
+    return SimpleNamespace(
+        pid=pid,
+        name=name,
+        create_time=create_time,
+        status=status,
+        cpu_percent=cpu_percent,
+        memory_rss=memory_rss,
+        health_status=health_status,
+        health_reasons=health_reasons or [],
+    )
+def test_compare_process_data_detects_new_process():
+    previous = []
+    current = [make_process(101)]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {},
+    )
+
+    assert len(events) == 1
+    assert events[0]["event_type"] == "process_started"
+    assert events[0]["pid"] == 101
+
+
+def test_compare_process_data_detects_terminated_process():
+    previous = [make_process(101)]
+    current = []
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {},
+    )
+
+    assert len(events) == 1
+    assert events[0]["event_type"] == "process_terminated"
+    assert events[0]["pid"] == 101
+
+def test_compare_process_data_detects_resource_changes():
+    previous = [
+        make_process(101, cpu_percent=10.0, memory_rss=1024)
+    ]
+    current = [
+        make_process(101, cpu_percent=25.0, memory_rss=2048)
+    ]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {},
+    )
+
+    assert len(events) == 1
+    assert events[0]["event_type"] == "process_changed"
+
+    changes = events[0]["current_data"]["changes"]
+
+    assert changes["cpu_percent"] == {
+        "previous": 10.0,
+        "current": 25.0,
+    }
+    assert changes["memory_rss"] == {
+        "previous": 1024,
+        "current": 2048,
+    }
+
+
+def test_compare_process_data_detects_health_changes():
+    previous = [
+        make_process(101, health_status="healthy")
+    ]
+    current = [
+        make_process(
+            101,
+            health_status="warning",
+            health_reasons=["High CPU usage"],
+        )
+    ]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {},
+    )
+
+    assert len(events) == 1
+    assert events[0]["event_type"] == "process_changed"
+
+    changes = events[0]["current_data"]["changes"]
+
+    assert changes["health_status"]["current"] == "warning"
+    assert changes["health_reasons"]["current"] == ["High CPU usage"]
+
+def test_compare_process_data_respects_disabled_tracking_flags():
+    previous = [
+        make_process(101, cpu_percent=10.0, memory_rss=1024)
+    ]
+    current = [
+        make_process(101, cpu_percent=25.0, memory_rss=2048),
+        make_process(102),
+    ]
+
+    config = {
+        "track_new_processes": False,
+        "track_terminated_processes": False,
+        "monitor_cpu": False,
+        "monitor_memory": False,
+        "monitor_health": False,
+    }
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        config,
+    )
+
+    assert events == []
+
+
+def test_compare_process_data_detects_pid_reuse():
+    previous = [
+        make_process(101, create_time=1000.0)
+    ]
+    current = [
+        make_process(101, create_time=2000.0)
+    ]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {},
+    )
+
+    event_types = [event["event_type"] for event in events]
+
+    assert event_types.count("process_started") == 1
+    assert event_types.count("process_terminated") == 1

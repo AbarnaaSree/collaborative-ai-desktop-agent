@@ -7,6 +7,8 @@ from app.core.dependencies import get_current_user
 from app.schemas.agent_session import (
     AgentSessionCreate,
     AgentSessionResponse,
+    WebsiteMonitorCheckResponse,
+    ProcessMonitorEventResponse,
 )
 from app.services.agent_session_service import (
     change_session_status,
@@ -15,7 +17,11 @@ from app.services.agent_session_service import (
     get_user_session_by_uid,
 )
 from app.services.session_worker_manager import session_worker_manager
-from app.models import User, WebsiteMonitorCheck
+from app.models import (
+    User,
+    WebsiteMonitorCheck,
+    ProcessMonitorEvent,
+)
 from app.schemas.agent_session import WebsiteMonitorCheckResponse
 
 router = APIRouter(
@@ -238,3 +244,53 @@ def stop_agent_session(
     session_worker_manager.stop(session_uid)
 
     return session
+
+
+@router.get(
+    "/{session_uid}/process-events",
+    response_model=list[ProcessMonitorEventResponse],
+)
+def get_process_monitor_events(
+    session_uid: str,
+    limit: int = 100,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get process-monitoring events for an owned session."""
+
+    session = get_user_session_by_uid(
+        db=db,
+        session_uid=session_uid,
+        current_user=current_user,
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+
+    if session.agent_type != "process_monitor":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Events are only available for process-monitor sessions",
+        )
+
+    if not 1 <= limit <= 500 or offset < 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Limit must be between 1 and 500 and offset cannot be negative",
+        )
+
+    return (
+        db.query(ProcessMonitorEvent)
+        .filter(ProcessMonitorEvent.session_id == session.id)
+        .order_by(
+            ProcessMonitorEvent.recorded_at.desc(),
+            ProcessMonitorEvent.id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )

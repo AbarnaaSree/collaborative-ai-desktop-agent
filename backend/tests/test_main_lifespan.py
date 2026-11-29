@@ -19,8 +19,11 @@ def test_lifespan_restores_sessions_and_stops_workers(monkeypatch):
 
     monkeypatch.setattr(
         main,
-        "get_running_website_monitor_sessions",
-        lambda: ["session-1", "session-2"],
+        "get_running_monitor_sessions",
+        lambda: [
+            "website-session-1",
+            "process-session-1",
+        ],
     )
 
     monkeypatch.setattr(
@@ -38,7 +41,10 @@ def test_lifespan_restores_sessions_and_stops_workers(monkeypatch):
     async def run_lifespan():
         async with lifespan(app):
             # Startup recovery should have started both sessions.
-            assert started_sessions == ["session-1", "session-2"]
+            assert started_sessions == [
+                "website-session-1",
+                "process-session-1",
+            ]
 
         # Shutdown should clean up the workers.
         assert shutdown_calls == ["stopped"]
@@ -60,7 +66,7 @@ def test_lifespan_starts_no_workers_when_no_sessions_exist(monkeypatch):
 
     monkeypatch.setattr(
         main,
-        "get_running_website_monitor_sessions",
+        "get_running_monitor_sessions",
         lambda: [],
     )
 
@@ -101,7 +107,7 @@ def test_lifespan_continues_recovery_when_one_worker_fails(monkeypatch):
 
     monkeypatch.setattr(
         main,
-        "get_running_website_monitor_sessions",
+        "get_running_monitor_sessions",
         lambda: ["session-1", "session-2"],
     )
 

@@ -14,7 +14,7 @@ from app.api.capabilities import router as capabilities_router
 from app.api.website_monitor import router as website_monitor_router
 from app.api.teams import router as teams_router
 from app.services.session_runner import (
-    get_running_website_monitor_sessions,
+    get_running_monitor_sessions,
 )
 from app.services.session_worker_manager import session_worker_manager
 from app.api.ai_chat import router as ai_chat_router
@@ -25,9 +25,9 @@ async def lifespan(app: FastAPI):
 
     monitor_task = asyncio.create_task(monitor_agents())
 
-    # Restore website monitors that were running before backend shutdown.
+    # Restore running monitoring sessions after backend restart.
     session_uids = await asyncio.to_thread(
-        get_running_website_monitor_sessions
+        get_running_monitor_sessions
     )
 
     for session_uid in session_uids:

@@ -9,6 +9,8 @@ from app.models.agent_command import AgentCommand
 from app.models.activity_log import ActivityLog
 from app.models.agent_session import AgentSession
 from app.models.website_monitor_check import WebsiteMonitorCheck
+from app.models.process_monitor_event import ProcessMonitorEvent
+from app.models.agent_process_snapshot import AgentProcessSnapshot
 
 __all__ = [
     "User",
@@ -19,7 +21,9 @@ __all__ = [
     "AgentConnection",
     "AgentMetric",
     "AgentProcess",
+    "AgentProcessSnapshot",
     "AgentCommand",
     "ActivityLog",
     "WebsiteMonitorCheck",
+    "ProcessMonitorEvent",
 ]
