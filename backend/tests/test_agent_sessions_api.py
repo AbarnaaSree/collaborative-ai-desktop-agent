@@ -267,6 +267,42 @@ def test_get_running_website_monitor_sessions(client):
     )
 
     assert response.status_code == 200
+    # Pause another session and stop a running session.
+    paused_uid = create_test_session(
+        client,
+        token,
+        name="Paused Monitor",
+    )
+
+    response = client.post(
+        f"/api/v1/sessions/{paused_uid}/start",
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    response = client.post(
+        f"/api/v1/sessions/{paused_uid}/pause",
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    stopped_uid = create_test_session(
+        client,
+        token,
+        name="Stopped Monitor",
+    )
+
+    response = client.post(
+        f"/api/v1/sessions/{stopped_uid}/start",
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    response = client.post(
+        f"/api/v1/sessions/{stopped_uid}/stop",
+        headers=headers,
+    )
+    assert response.status_code == 200
 
     running_sessions = (
         session_runner.get_running_website_monitor_sessions()
@@ -274,6 +310,8 @@ def test_get_running_website_monitor_sessions(client):
 
     assert running_uid in running_sessions
     assert created_uid not in running_sessions
+    assert paused_uid not in running_sessions
+    assert stopped_uid not in running_sessions
 
 def test_agent_session_lifecycle(client):
     token = register_and_login_session_user(
