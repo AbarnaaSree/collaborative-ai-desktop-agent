@@ -204,6 +204,100 @@ def test_execute_session_pauses_and_resumes(monkeypatch):
 
     assert check_count == 2
 
+def test_execute_session_pauses_during_active_check(monkeypatch):
+    stop_event = Event()
+    check_started = Event()
+    allow_check_to_finish = Event()
+    paused_detected = Event()
+    resume_event = Event()
+
+    check_count = 0
+    current_status = {"value": "running"}
+
+    class FakeSession:
+        status = "running"
+        agent_type = "website_monitor"
+        task_config = {
+            "url": "https://example.com",
+            "interval_seconds": 5,
+        }
+
+    class FakeQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def first(self):
+            return FakeSession()
+
+    class FakeDB:
+        def query(self, *args, **kwargs):
+            return FakeQuery()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+
+    def fake_get_status(session_uid):
+        return current_status["value"]
+
+    def fake_check(session_uid, url):
+        nonlocal check_count
+        check_count += 1
+        check_started.set()
+
+        allow_check_to_finish.wait(timeout=3)
+        return True
+
+    def fake_sleep(seconds):
+        if current_status["value"] == "paused":
+            paused_detected.set()
+            resume_event.wait(timeout=3)
+            current_status["value"] = "running"
+        else:
+            stop_event.set()
+
+    monkeypatch.setattr(
+        session_runner,
+        "get_session_status",
+        fake_get_status,
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "execute_website_monitor_check",
+        fake_check,
+    )
+    monkeypatch.setattr(
+        session_runner.time,
+        "sleep",
+        fake_sleep,
+    )
+
+    worker = Thread(
+        target=session_runner.execute_session,
+        args=("session-1", stop_event),
+    )
+    worker.start()
+
+    assert check_started.wait(timeout=2)
+
+    current_status["value"] = "paused"
+    allow_check_to_finish.set()
+
+    assert paused_detected.wait(timeout=3)
+
+    # Resume the session.
+    resume_event.set()
+
+    worker.join(timeout=3)
+
+    assert not worker.is_alive()
+    assert check_count == 2
+
 def test_execute_session_marks_failed_on_unexpected_error(monkeypatch):
     failed_sessions = []
 
