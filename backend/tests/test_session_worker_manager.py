@@ -164,3 +164,29 @@ def test_concurrent_start_creates_only_one_worker(monkeypatch):
     manager.stop_all_and_wait()
 
     assert call_count == 1
+
+def test_stop_signals_worker_and_worker_exits(monkeypatch):
+    manager = SessionWorkerManager()
+
+    started = Event()
+    finished = Event()
+
+    def fake_execute_session(session_uid, stop_event):
+        started.set()
+        stop_event.wait()
+        finished.set()
+
+    monkeypatch.setattr(
+        worker_manager_module,
+        "execute_session",
+        fake_execute_session,
+    )
+
+    assert manager.start("session-stop-test") is True
+    assert started.wait(timeout=2)
+
+    manager.stop("session-stop-test")
+
+    manager.stop_all_and_wait()
+
+    assert finished.is_set()
