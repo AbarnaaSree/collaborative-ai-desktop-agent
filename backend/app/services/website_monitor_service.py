@@ -58,7 +58,9 @@ async def _ensure_public_host(hostname: str, port: int) -> None:
             type=socket.SOCK_STREAM,
         )
     except OSError as error:
-        raise ValueError("Website hostname could not be resolved") from error
+        raise httpx.ConnectError(
+            "Website hostname could not be resolved"
+        ) from error
 
     if not results:
         raise ValueError("Website hostname has no IP addresses")
@@ -85,11 +87,13 @@ async def check_website(
         443 if parsed_url.scheme == "https" else 80
     )
 
-    await _ensure_public_host(parsed_url.hostname, port)
-
     started = perf_counter()
 
     try:
+        # DNS resolution is inside try so temporary DNS failures
+        # are recorded as unavailable checks.
+        await _ensure_public_host(parsed_url.hostname, port)
+
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=False,

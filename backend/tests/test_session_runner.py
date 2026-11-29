@@ -185,3 +185,81 @@ def test_execute_session_marks_failed_on_unexpected_error(monkeypatch):
         ("session-1", "Unexpected status lookup failure")
     ]
 
+
+def test_execute_session_continues_after_unavailable_website(monkeypatch):
+    stop_event = Event()
+    check_count = 0
+    recorded_results = []
+
+    class FakeSession:
+        status = "running"
+        agent_type = "website_monitor"
+        task_config = {
+            "url": "https://example.com",
+            "interval_seconds": 5,
+        }
+
+    class FakeQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def first(self):
+            return FakeSession()
+
+    class FakeDB:
+        def query(self, *args, **kwargs):
+            return FakeQuery()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+
+    def fake_get_status(session_uid):
+        return "running"
+
+    def fake_check(session_uid, url):
+        nonlocal check_count
+        check_count += 1
+
+        if check_count == 1:
+            recorded_results.append({
+                "is_available": False,
+                "error_message": "Temporary DNS failure",
+            })
+        else:
+            recorded_results.append({
+                "is_available": True,
+                "status_code": 200,
+            })
+            stop_event.set()
+
+        return True
+
+    monkeypatch.setattr(
+        session_runner,
+        "get_session_status",
+        fake_get_status,
+    )
+
+    monkeypatch.setattr(
+        session_runner,
+        "execute_website_monitor_check",
+        fake_check,
+    )
+
+    monkeypatch.setattr(
+        session_runner.time,
+        "sleep",
+        lambda seconds: None,
+    )
+
+    session_runner.execute_session("session-1", stop_event)
+
+    assert check_count == 2
+    assert recorded_results[0]["is_available"] is False
+    assert recorded_results[1]["is_available"] is True
