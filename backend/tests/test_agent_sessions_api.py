@@ -665,6 +665,88 @@ def test_get_website_monitor_history_returns_newest_first(client):
     assert history[1]["status_code"] == 200
     assert history[1]["is_available"] is True
 
+
+
+def test_get_website_monitor_analytics(client):
+    token = register_and_login_session_user(
+        client,
+        "analytics-test@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Analytics Test",
+            "agent_type": "website_monitor",
+            "task_config": {
+                "url": "https://example.com",
+                "interval_seconds": 60,
+            },
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+    session_id = create_response.json()["id"]
+
+    now = datetime.now(timezone.utc)
+
+    db = session_runner.SessionLocal()
+
+    try:
+        db.add_all([
+            WebsiteMonitorCheck(
+                session_id=session_id,
+                url="https://example.com",
+                is_available=True,
+                status_code=200,
+                response_time_ms=100.0,
+                checked_at=now - timedelta(minutes=3),
+            ),
+            WebsiteMonitorCheck(
+                session_id=session_id,
+                url="https://example.com",
+                is_available=False,
+                status_code=503,
+                response_time_ms=500.0,
+                error_message="Server error",
+                checked_at=now - timedelta(minutes=2),
+            ),
+            WebsiteMonitorCheck(
+                session_id=session_id,
+                url="https://example.com",
+                is_available=True,
+                status_code=200,
+                response_time_ms=200.0,
+                checked_at=now - timedelta(minutes=1),
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/analytics?period_hours=24",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["period_hours"] == 24
+    assert data["total_checks"] == 3
+    assert data["available_checks"] == 2
+    assert data["failed_checks"] == 1
+    assert data["availability_percentage"] == pytest.approx(66.67, abs=0.01)
+    assert data["average_response_time_ms"] == 150.0
+    assert data["minimum_response_time_ms"] == 100.0
+    assert data["maximum_response_time_ms"] == 200.0
+    assert data["estimated_downtime_seconds"] == 60
+
+
 def test_other_user_cannot_access_website_monitor_history(client):
     owner_token = register_and_login_session_user(
         client,
@@ -1571,3 +1653,152 @@ def test_process_monitor_processes_multiple_snapshots_in_order(client):
 
     finally:
         db.close()
+
+
+def test_website_monitor_analytics_with_empty_history(client):
+    token = register_and_login_session_user(
+        client,
+        "analytics-empty@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Empty Analytics",
+            "agent_type": "website_monitor",
+            "task_config": {
+                "url": "https://example.com",
+                "interval_seconds": 60,
+            },
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/analytics",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total_checks"] == 0
+    assert data["available_checks"] == 0
+    assert data["failed_checks"] == 0
+    assert data["availability_percentage"] is None
+    assert data["average_response_time_ms"] is None
+    assert data["minimum_response_time_ms"] is None
+    assert data["maximum_response_time_ms"] is None
+    assert data["estimated_downtime_seconds"] == 0
+
+
+@pytest.mark.parametrize("period_hours", [0, 2, 25, 721, -1])
+def test_website_monitor_analytics_rejects_invalid_period(
+    client,
+    period_hours,
+):
+    token = register_and_login_session_user(
+        client,
+        f"analytics-period-{period_hours}@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Invalid Period Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/analytics",
+        params={"period_hours": period_hours},
+        headers=headers,
+    )
+
+    assert response.status_code == 422
+
+
+def test_website_monitor_analytics_requires_authentication(client):
+    response = client.get(
+        "/api/v1/sessions/nonexistent-session/analytics"
+    )
+
+    assert response.status_code == 401
+
+
+def test_other_user_cannot_access_website_monitor_analytics(client):
+    owner_token = register_and_login_session_user(
+        client,
+        "analytics-owner@example.com",
+    )
+    other_token = register_and_login_session_user(
+        client,
+        "analytics-other@example.com",
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Private Analytics",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/analytics",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session not found"
+
+
+def test_website_monitor_analytics_rejects_process_monitor_session(client):
+    token = register_and_login_session_user(
+        client,
+        "analytics-process@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    agent_id = register_session_test_agent(client, token)
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Process Monitor Test",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/analytics",
+        headers=headers,
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "Analytics are only available for website-monitor sessions"
+    )

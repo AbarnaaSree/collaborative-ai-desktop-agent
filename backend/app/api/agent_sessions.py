@@ -1,5 +1,7 @@
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, case
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -134,6 +136,133 @@ def get_website_monitor_history(
         )
         .all()
     )
+
+
+@router.get("/{session_uid}/analytics")
+def get_website_monitor_analytics(
+    session_uid: str,
+    period_hours: int = Query(default=24, ge=1, le=720),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get analytics for a website-monitor session."""
+
+    allowed_periods = {1, 24, 168, 720}
+
+    if period_hours not in allowed_periods:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Period must be 1, 24, 168, or 720 hours",
+        )
+
+    session = get_user_session_by_uid(
+        db=db,
+        session_uid=session_uid,
+        current_user=current_user,
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+
+    if session.agent_type != "website_monitor":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Analytics are only available for website-monitor sessions",
+        )
+
+    now = datetime.now(timezone.utc)
+    period_start = now - timedelta(hours=period_hours)
+    analytics = (
+        db.query(
+            func.count(WebsiteMonitorCheck.id).label("total_checks"),
+            func.sum(
+                case(
+                    (WebsiteMonitorCheck.is_available.is_(True), 1),
+                    else_=0,
+                )
+            ).label("available_checks"),
+            func.avg(
+                case(
+                    (
+                        WebsiteMonitorCheck.is_available.is_(True),
+                        WebsiteMonitorCheck.response_time_ms,
+                    ),
+                    else_=None,
+                )
+            ).label("average_response_time"),
+            func.min(
+                case(
+                    (
+                        WebsiteMonitorCheck.is_available.is_(True),
+                        WebsiteMonitorCheck.response_time_ms,
+                    ),
+                    else_=None,
+                )
+            ).label("minimum_response_time"),
+            func.max(
+                case(
+                    (
+                        WebsiteMonitorCheck.is_available.is_(True),
+                        WebsiteMonitorCheck.response_time_ms,
+                    ),
+                    else_=None,
+                )
+            ).label("maximum_response_time"),
+        )
+        .filter(
+            WebsiteMonitorCheck.session_id == session.id,
+            WebsiteMonitorCheck.checked_at >= period_start,
+            WebsiteMonitorCheck.checked_at <= now,
+        )
+        .one()
+    )
+
+    total_checks = analytics.total_checks or 0
+    available_checks = analytics.available_checks or 0
+    failed_checks = total_checks - available_checks
+
+    availability_percentage = (
+        round((available_checks / total_checks) * 100, 2)
+        if total_checks > 0
+        else None
+    )
+
+    average_response_time = (
+        round(analytics.average_response_time, 2)
+        if analytics.average_response_time is not None
+        else None
+    )
+
+    minimum_response_time = analytics.minimum_response_time
+    maximum_response_time = analytics.maximum_response_time
+
+    task_config = session.task_config or {}
+    interval_seconds = task_config.get("interval_seconds", 60)
+
+    if (
+        isinstance(interval_seconds, bool)
+        or not isinstance(interval_seconds, int)
+        or not 5 <= interval_seconds <= 3600
+    ):
+        interval_seconds = 60
+
+    estimated_downtime_seconds = failed_checks * interval_seconds
+
+    return {
+        "period_hours": period_hours,
+        "total_checks": total_checks,
+        "available_checks": available_checks,
+        "failed_checks": failed_checks,
+        "availability_percentage": availability_percentage,
+        "average_response_time_ms": average_response_time,
+        "minimum_response_time_ms": minimum_response_time,
+        "maximum_response_time_ms": maximum_response_time,
+        "estimated_downtime_seconds": estimated_downtime_seconds,
+    }
+
 
 def _change_session_status(
     session_uid: str,

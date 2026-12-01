@@ -110,6 +110,18 @@ interface WebsiteMonitorCheck {
   created_at: string
 }
 
+interface WebsiteMonitorAnalytics {
+  period_hours: number
+  total_checks: number
+  available_checks: number
+  failed_checks: number
+  availability_percentage: number | null
+  average_response_time_ms: number | null
+  minimum_response_time_ms: number | null
+  maximum_response_time_ms: number | null
+  estimated_downtime_seconds: number
+}
+
 interface ProcessMonitorSession {
   id: number
   session_uid: string
@@ -299,6 +311,11 @@ function App() {
   const [creatingMonitor, setCreatingMonitor] = useState(false)
   const [createMonitorError, setCreateMonitorError] = useState('')
   const [monitorRefreshKey, setMonitorRefreshKey] = useState(0)
+  const [monitorAnalytics, setMonitorAnalytics] =
+  useState<WebsiteMonitorAnalytics | null>(null)
+  const [monitorAnalyticsPeriod, setMonitorAnalyticsPeriod] = useState('24')
+  const [loadingMonitorAnalytics, setLoadingMonitorAnalytics] = useState(false)
+  const [monitorAnalyticsError, setMonitorAnalyticsError] = useState('')
   const [processMonitorRefreshKey, setProcessMonitorRefreshKey] = useState(0)
   const [processMonitorSessions, setProcessMonitorSessions] =
   useState<ProcessMonitorSession[]>([])
@@ -1129,6 +1146,55 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
       cancelled = true
     }
   }, [token, selectedMonitorUid, monitorRefreshKey])
+  // Load analytics for the selected website-monitor session.
+  useEffect(() => {
+    if (!token || !selectedMonitorUid) {
+      setMonitorAnalytics(null)
+      return
+    }
+
+    let cancelled = false
+
+    async function loadMonitorAnalytics() {
+      setLoadingMonitorAnalytics(true)
+      setMonitorAnalyticsError('')
+
+      try {
+        const result = await apiRequest<WebsiteMonitorAnalytics>(
+          `/sessions/${selectedMonitorUid}/analytics?period_hours=${monitorAnalyticsPeriod}`,
+          token,
+        )
+
+        if (!cancelled) {
+          setMonitorAnalytics(result)
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setMonitorAnalyticsError(
+            error instanceof Error
+              ? error.message
+              : 'Failed to load website-monitor analytics',
+          )
+          setMonitorAnalytics(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingMonitorAnalytics(false)
+        }
+      }
+    }
+
+    loadMonitorAnalytics()
+
+    return () => {
+      cancelled = true
+    }
+  }, [
+    token,
+    selectedMonitorUid,
+    monitorAnalyticsPeriod,
+    monitorRefreshKey,
+  ])
   const processes = dashboard?.processes ?? []
 
   const filteredProcesses = processes.filter((process) => {
@@ -1717,6 +1783,119 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
                         : '—'}
                     </p>
                   </div>
+                </div>
+              )}
+              {selectedMonitorUid && (
+                <div className="panel monitor-session-details">
+                  <div className="panel-header">
+                    <div>
+                      <p className="eyebrow">PERFORMANCE ANALYTICS</p>
+                      <h2>Website Reliability</h2>
+                      <p className="subtitle">
+                        Availability and response-time statistics for the selected period.
+                      </p>
+                    </div>
+
+                    <select
+                      aria-label="Analytics time period"
+                      value={monitorAnalyticsPeriod}
+                      onChange={(event) =>
+                        setMonitorAnalyticsPeriod(event.target.value)
+                      }
+                    >
+                      <option value="1">Last hour</option>
+                      <option value="24">Last 24 hours</option>
+                      <option value="168">Last 7 days</option>
+                      <option value="720">Last 30 days</option>
+                    </select>
+                  </div>
+
+                  {loadingMonitorAnalytics && (
+                    <p className="subtitle">Loading analytics...</p>
+                  )}
+
+                  {monitorAnalyticsError && (
+                    <div className="login-error">
+                      {monitorAnalyticsError}
+                    </div>
+                  )}
+
+                  {!loadingMonitorAnalytics && monitorAnalytics && (
+                    <>
+                      <div className="metric-grid">
+                        <MetricCard
+                          title="Availability"
+                          value={
+                            monitorAnalytics.availability_percentage !== null
+                              ? `${monitorAnalytics.availability_percentage.toFixed(2)}%`
+                              : '—'
+                          }
+                          change={`${monitorAnalytics.available_checks} successful checks`}
+                          icon="✓"
+                          color="green"
+                        />
+
+                        <MetricCard
+                          title="Total Checks"
+                          value={String(monitorAnalytics.total_checks)}
+                          change={`${monitorAnalytics.failed_checks} failed checks`}
+                          icon="◉"
+                          color="purple"
+                        />
+
+                        <MetricCard
+                          title="Avg Response"
+                          value={
+                            monitorAnalytics.average_response_time_ms !== null
+                              ? `${monitorAnalytics.average_response_time_ms.toFixed(0)} ms`
+                              : '—'
+                          }
+                          change="Successful checks only"
+                          icon="↗"
+                          color="blue"
+                        />
+
+                        <MetricCard
+                          title="Estimated Downtime"
+                          value={`${(monitorAnalytics.estimated_downtime_seconds / 60).toFixed(1)} min`}
+                          change="Failed checks × monitoring interval"
+                          icon="△"
+                          color="orange"
+                        />
+                      </div>
+
+                      <div className="metric-grid">
+                        <MetricCard
+                          title="Minimum Response"
+                          value={
+                            monitorAnalytics.minimum_response_time_ms !== null
+                              ? `${monitorAnalytics.minimum_response_time_ms.toFixed(0)} ms`
+                              : '—'
+                          }
+                          change="Fastest successful check"
+                          icon="↓"
+                          color="green"
+                        />
+
+                        <MetricCard
+                          title="Maximum Response"
+                          value={
+                            monitorAnalytics.maximum_response_time_ms !== null
+                              ? `${monitorAnalytics.maximum_response_time_ms.toFixed(0)} ms`
+                              : '—'
+                          }
+                          change="Slowest successful check"
+                          icon="↑"
+                          color="orange"
+                        />
+                      </div>
+
+                      <p className="subtitle">
+                        Downtime is an estimate based on failed checks and the
+                        configured monitoring interval, not an exact outage duration.
+                      </p>
+                    </>
+                  )}
                 </div>
               )}
               {selectedMonitorUid && monitorHistory.length > 0 && (
