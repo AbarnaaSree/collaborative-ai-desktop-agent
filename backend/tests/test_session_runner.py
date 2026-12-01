@@ -564,6 +564,70 @@ def test_compare_process_data_respects_disabled_tracking_flags():
     assert events == []
 
 
+def test_compare_process_data_respects_disabled_new_process_tracking():
+    events = session_runner.compare_process_data(
+        [],
+        [make_process(101)],
+        {"track_new_processes": False},
+    )
+
+    assert events == []
+
+
+def test_compare_process_data_respects_disabled_terminated_process_tracking():
+    events = session_runner.compare_process_data(
+        [make_process(101)],
+        [],
+        {"track_terminated_processes": False},
+    )
+
+    assert events == []
+
+
+def test_compare_process_data_respects_disabled_cpu_monitoring():
+    previous = [make_process(101, cpu_percent=10.0)]
+    current = [make_process(101, cpu_percent=25.0)]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {"monitor_cpu": False},
+    )
+
+    assert events == []
+
+
+def test_compare_process_data_respects_disabled_memory_monitoring():
+    previous = [make_process(101, memory_rss=1024)]
+    current = [make_process(101, memory_rss=2048)]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {"monitor_memory": False},
+    )
+
+    assert events == []
+
+
+def test_compare_process_data_respects_disabled_health_monitoring():
+    previous = [make_process(101, health_status="healthy")]
+    current = [
+        make_process(
+            101,
+            health_status="warning",
+            health_reasons=["High CPU usage"],
+        )
+    ]
+
+    events = session_runner.compare_process_data(
+        previous,
+        current,
+        {"monitor_health": False},
+    )
+
+    assert events == []
+
 def test_compare_process_data_detects_pid_reuse():
     previous = [
         make_process(101, create_time=1000.0)
