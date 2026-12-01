@@ -109,6 +109,100 @@ interface WebsiteMonitorCheck {
   checked_at: string
   created_at: string
 }
+
+interface ProcessMonitorSession {
+  id: number
+  session_uid: string
+  name: string
+  agent_type: string
+  task_config: {
+    interval_seconds?: number
+    monitor_cpu?: boolean
+    monitor_memory?: boolean
+    monitor_health?: boolean
+    track_new_processes?: boolean
+    track_terminated_processes?: boolean
+  }
+  result: Record<string, unknown> | null
+  agent_id: number | null
+  status: string
+  created_at: string
+  started_at: string | null
+  last_activity_at: string | null
+  completed_at: string | null
+}
+
+interface ProcessMonitorEvent {
+  id: number
+  session_id: number
+  event_type: string
+  pid: number
+  process_name: string
+  process_create_time: number
+  previous_data: Record<string, unknown> | null
+  current_data: Record<string, unknown> | null
+  recorded_at: string
+}
+function formatMemory(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(2)} KB`
+  }
+
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function getProcessEventChanges(event: ProcessMonitorEvent): string[] {
+  const previous = event.previous_data
+  const current = event.current_data
+
+  if (event.event_type === 'process_started' && current) {
+    return [
+      `CPU: ${Number(current.cpu_percent ?? 0).toFixed(1)}%`,
+      `Memory: ${formatMemory(Number(current.memory_rss ?? 0))}`,
+      `Health: ${String(current.health_status ?? 'Unknown')}`,
+    ]
+  }
+
+  if (event.event_type === 'process_terminated' && previous) {
+    return [
+      `Last CPU: ${Number(previous.cpu_percent ?? 0).toFixed(1)}%`,
+      `Last Memory: ${formatMemory(Number(previous.memory_rss ?? 0))}`,
+      `Last Health: ${String(previous.health_status ?? 'Unknown')}`,
+    ]
+  }
+
+  if (!previous || !current) {
+    return ['No change details available']
+  }
+
+  const changes: string[] = []
+
+  if (previous.cpu_percent !== current.cpu_percent) {
+    changes.push(
+      `CPU: ${Number(previous.cpu_percent ?? 0).toFixed(1)}% → ${Number(current.cpu_percent ?? 0).toFixed(1)}%`,
+    )
+  }
+
+  if (previous.memory_rss !== current.memory_rss) {
+    changes.push(
+      `Memory: ${formatMemory(Number(previous.memory_rss ?? 0))} → ${formatMemory(Number(current.memory_rss ?? 0))}`,
+    )
+  }
+
+  if (previous.health_status !== current.health_status) {
+    changes.push(
+      `Health: ${String(previous.health_status ?? 'Unknown')} → ${String(current.health_status ?? 'Unknown')}`,
+    )
+  }
+
+  if (previous.status !== current.status) {
+    changes.push(
+      `Status: ${String(previous.status ?? 'Unknown')} → ${String(current.status ?? 'Unknown')}`,
+    )
+  }
+
+  return changes.length > 0 ? changes : ['Process details updated']
+}
 interface AgentCommandStatus {
   command_uid: string
   command_type: string
@@ -205,6 +299,32 @@ function App() {
   const [creatingMonitor, setCreatingMonitor] = useState(false)
   const [createMonitorError, setCreateMonitorError] = useState('')
   const [monitorRefreshKey, setMonitorRefreshKey] = useState(0)
+  const [processMonitorRefreshKey, setProcessMonitorRefreshKey] = useState(0)
+  const [processMonitorSessions, setProcessMonitorSessions] =
+  useState<ProcessMonitorSession[]>([])
+const [selectedProcessMonitorUid, setSelectedProcessMonitorUid] = useState('')
+const [processMonitorEvents, setProcessMonitorEvents] =
+  useState<ProcessMonitorEvent[]>([])
+const [processEventFilter, setProcessEventFilter] = useState<
+  'all' | 'process_started' | 'process_terminated' | 'process_changed'
+>('all')
+const [processEventPage, setProcessEventPage] = useState(0)
+const PROCESS_EVENTS_PER_PAGE = 100
+const [hasMoreProcessEvents, setHasMoreProcessEvents] = useState(false)
+const [loadingProcessMonitor, setLoadingProcessMonitor] = useState(false)
+const [processMonitorError, setProcessMonitorError] = useState('')
+const [processMonitorActionLoading, setProcessMonitorActionLoading] = useState(false)
+const [processMonitorActionError, setProcessMonitorActionError] = useState('')
+const [processMonitorFormOpen, setProcessMonitorFormOpen] = useState(false)
+const [processMonitorName, setProcessMonitorName] = useState('')
+const [processMonitorInterval, setProcessMonitorInterval] = useState('10')
+const [creatingProcessMonitor, setCreatingProcessMonitor] = useState(false)
+const [createProcessMonitorError, setCreateProcessMonitorError] = useState('')
+const [monitorCpu, setMonitorCpu] = useState(true)
+const [monitorMemory, setMonitorMemory] = useState(true)
+const [monitorHealth, setMonitorHealth] = useState(true)
+const [trackNewProcesses, setTrackNewProcesses] = useState(true)
+const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
   const [loadingAgents, setLoadingAgents] = useState(false)
   const [loadingDashboard, setLoadingDashboard] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
@@ -397,6 +517,114 @@ function App() {
     }
   }
 
+  async function handleCreateProcessMonitor() {
+    if (!token) return
+
+    setCreateProcessMonitorError('')
+
+    const trimmedName = processMonitorName.trim()
+    const interval = Number(processMonitorInterval)
+
+    if (!trimmedName) {
+      setCreateProcessMonitorError('Please enter a session name.')
+      return
+    }
+
+    if (selectedAgentId === null) {
+      setCreateProcessMonitorError('Please select a desktop agent.')
+      return
+    }
+
+    if (!Number.isInteger(interval) || interval < 5 || interval > 3600) {
+      setCreateProcessMonitorError(
+        'Interval must be between 5 and 3600 seconds.',
+      )
+      return
+    }
+
+    setCreatingProcessMonitor(true)
+
+    try {
+      const createdSession = await apiPostRequest<ProcessMonitorSession>(
+        '/sessions',
+        token,
+        {
+          name: trimmedName,
+          agent_type: 'process_monitor',
+          agent_id: selectedAgentId,
+          task_config: {
+            interval_seconds: interval,
+            monitor_cpu: monitorCpu,
+            monitor_memory: monitorMemory,
+            monitor_health: monitorHealth,
+            track_new_processes: trackNewProcesses,
+            track_terminated_processes: trackTerminatedProcesses,
+          },
+        },
+      )
+
+      const startedSession = await apiPostRequest<ProcessMonitorSession>(
+        `/sessions/${createdSession.session_uid}/start`,
+        token,
+        {},
+      )
+
+      setProcessMonitorSessions((current) => [
+        startedSession,
+        ...current.filter(
+          (session) => session.session_uid !== startedSession.session_uid,
+        ),
+      ])
+
+      setSelectedProcessMonitorUid(startedSession.session_uid)
+      setProcessMonitorName('')
+      setProcessMonitorInterval('10')
+      setProcessMonitorFormOpen(false)
+      setProcessMonitorRefreshKey((current) => current + 1)
+    } catch (error) {
+      setCreateProcessMonitorError(
+        error instanceof Error
+          ? error.message
+          : 'Failed to create process monitor.',
+      )
+    } finally {
+      setCreatingProcessMonitor(false)
+    }
+  }
+  async function handleProcessMonitorAction(
+    action: 'start' | 'pause' | 'resume' | 'stop',
+  ) {
+    if (!token || !selectedProcessMonitorUid) return
+
+    setProcessMonitorActionError('')
+    setProcessMonitorActionLoading(true)
+
+    try {
+      const updatedSession = await apiPostRequest<ProcessMonitorSession>(
+        `/sessions/${selectedProcessMonitorUid}/${action}`,
+        token,
+        {},
+      )
+
+      setProcessMonitorSessions((current) =>
+        current.map((session) =>
+          session.session_uid === updatedSession.session_uid
+            ? updatedSession
+            : session,
+        ),
+      )
+
+      setProcessMonitorRefreshKey((current) => current + 1)
+    } catch (error) {
+      setProcessMonitorActionError(
+        error instanceof Error
+          ? error.message
+          : `Failed to ${action} process monitor.`,
+      )
+    } finally {
+      setProcessMonitorActionLoading(false)
+    }
+  }
   // Load agents belonging to the logged-in user.
   useEffect(() => {
     if (!token) {
@@ -591,7 +819,7 @@ function App() {
     }
   }, [token, selectedAgentId, refreshKey, activeNav])
 
-    // Load website-monitor sessions belonging to the logged-in user.
+  // Load website-monitor sessions belonging to the logged-in user.
   useEffect(() => {
     if (!token) {
       setMonitorSessions([])
@@ -651,6 +879,110 @@ function App() {
       cancelled = true
     }
   }, [token])
+  // Load events for the selected process-monitor session.
+  useEffect(() => {
+    if (!token || !selectedProcessMonitorUid) {
+      setProcessMonitorEvents([])
+      return
+    }
+
+    let cancelled = false
+
+    async function loadProcessMonitorEvents() {
+      setLoadingProcessMonitor(true)
+      setProcessMonitorError('')
+
+      try {
+        const result = await apiRequest<ProcessMonitorEvent[]>(
+          `/sessions/${selectedProcessMonitorUid}/process-events?limit=${PROCESS_EVENTS_PER_PAGE}&offset=${processEventPage * PROCESS_EVENTS_PER_PAGE}`,
+          token,
+        )
+
+        if (!cancelled) {
+          setProcessMonitorEvents(result)
+          setHasMoreProcessEvents(result.length === PROCESS_EVENTS_PER_PAGE)
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setProcessMonitorError(
+            error instanceof Error
+              ? error.message
+              : 'Failed to load process-monitor events',
+          )
+          setProcessMonitorEvents([])
+          setHasMoreProcessEvents(false)
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingProcessMonitor(false)
+        }
+      }
+    }
+
+    loadProcessMonitorEvents()
+
+    return () => {
+      cancelled = true
+    }
+  }, [token, selectedProcessMonitorUid, processMonitorRefreshKey, processEventPage])
+  // Load process-monitor sessions belonging to the logged-in user.
+  useEffect(() => {
+    if (!token) {
+      setProcessMonitorSessions([])
+      setSelectedProcessMonitorUid('')
+      setProcessMonitorEvents([])
+      return
+    }
+
+    let cancelled = false
+
+    async function loadProcessMonitorSessions() {
+      setLoadingProcessMonitor(true)
+      setProcessMonitorError('')
+
+      try {
+        const result = await apiRequest<ProcessMonitorSession[]>(
+          '/sessions',
+          token,
+        )
+
+        if (!cancelled) {
+          const sessions = result.filter(
+            (session) => session.agent_type === 'process_monitor',
+          )
+
+          setProcessMonitorSessions(sessions)
+
+          setSelectedProcessMonitorUid((current) => {
+            const exists = sessions.some(
+              (session) => session.session_uid === current,
+            )
+
+            return exists ? current : sessions[0]?.session_uid ?? ''
+          })
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setProcessMonitorError(
+            error instanceof Error
+              ? error.message
+              : 'Failed to load process-monitor sessions',
+          )
+          setProcessMonitorSessions([])
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingProcessMonitor(false)
+        }
+      }
+    }
+
+    loadProcessMonitorSessions()
+
+    return () => {
+      cancelled = true
+    }
+  }, [token, processMonitorRefreshKey])
 
   // Load history for the selected website-monitor session.
   useEffect(() => {
@@ -846,6 +1178,7 @@ function App() {
             ['Health Monitor', '♡'],
             ['Activity Logs', '◷'],
             ['Website Monitor', '◎'],
+            ['Process Monitor', '▤'],
             ['Reports', '▥'],
           ].map(([label, icon]) => (
             <button
@@ -911,7 +1244,9 @@ function App() {
               <p className="subtitle">
                 {activeNav === 'Website Monitor'
                   ? 'View website monitoring sessions and their check history.'
-                  : activeNav === 'Activity Logs'
+                  : activeNav === 'Process Monitor'
+                    ? 'Track process activity, resource changes, and process events from your desktop agent.'
+                    : activeNav === 'Activity Logs'
                     ? 'Review event history from your connected desktop agent.'
                     : activeNav === 'Processes'
                       ? 'View and manage processes running on your desktop agent.'
@@ -947,6 +1282,8 @@ function App() {
                 onClick={() => {
                   if (activeNav === 'Website Monitor') {
                     setMonitorRefreshKey((current) => current + 1)
+                  } else if (activeNav === 'Process Monitor') {
+                    setProcessMonitorRefreshKey((current) => current + 1)
                   } else {
                     setRefreshKey((current) => current + 1)
                   }
@@ -957,6 +1294,8 @@ function App() {
                   ? 'Refreshing...'
                   : activeNav === 'Website Monitor'
                     ? 'Refresh history'
+                    : activeNav === 'Process Monitor'
+                      ? 'Refresh events'
                     : activeNav === 'Activity Logs'
                       ? 'Refresh activity'
                       : activeNav === 'Processes'
@@ -1364,6 +1703,418 @@ function App() {
               )}
             </section>
           )}
+        {activeNav === 'Process Monitor' && (
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <p className="eyebrow">PROCESS MONITOR</p>
+                <h2>Process Monitoring Sessions</h2>
+                <p className="subtitle">
+                  Monitor process activity and changes from your desktop agent.
+                </p>
+                {processMonitorActionError && (
+                  <div className="login-error">{processMonitorActionError}</div>
+                )}
+              </div>
+
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => {
+                  setProcessMonitorFormOpen((current) => !current)
+                  setCreateProcessMonitorError('')
+                }}
+              >
+                + Create Monitor
+              </button>
+            </div>
+
+            <div className="page-heading-actions">
+              <select
+                aria-label="Select process monitoring session"
+                value={selectedProcessMonitorUid}
+                onChange={(event) =>
+                  setSelectedProcessMonitorUid(event.target.value)
+                }
+              >
+                <option value="">Select a process monitoring session</option>
+                {processMonitorSessions.map((session) => (
+                  <option key={session.session_uid} value={session.session_uid}>
+                    {session.name} — {session.status}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => handleProcessMonitorAction('start')}
+                disabled={
+                  !selectedProcessMonitorUid ||
+                  processMonitorActionLoading ||
+                  processMonitorSessions.find(
+                    (session) =>
+                      session.session_uid === selectedProcessMonitorUid,
+                  )?.status === 'running'
+                }
+              >
+                Start
+              </button>
+
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => handleProcessMonitorAction('pause')}
+                disabled={
+                  !selectedProcessMonitorUid ||
+                  processMonitorActionLoading ||
+                  processMonitorSessions.find(
+                    (session) =>
+                      session.session_uid === selectedProcessMonitorUid,
+                  )?.status !== 'running'
+                }
+              >
+                Pause
+              </button>
+
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => handleProcessMonitorAction('resume')}
+                disabled={
+                  !selectedProcessMonitorUid ||
+                  processMonitorActionLoading ||
+                  processMonitorSessions.find(
+                    (session) =>
+                      session.session_uid === selectedProcessMonitorUid,
+                  )?.status !== 'paused'
+                }
+              >
+                Resume
+              </button>
+
+              <button
+                className="text-button"
+                type="button"
+                onClick={() => handleProcessMonitorAction('stop')}
+                disabled={
+                  !selectedProcessMonitorUid ||
+                  processMonitorActionLoading ||
+                  processMonitorSessions.find(
+                    (session) =>
+                      session.session_uid === selectedProcessMonitorUid,
+                  )?.status !== 'running'
+                }
+              >
+                Stop
+              </button>
+            </div>
+            {processMonitorFormOpen && (
+              <form
+                className="monitor-create-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  handleCreateProcessMonitor()
+                }}
+              >
+                <h3>Create Process Monitor</h3>
+
+                <label>
+                  Session name
+                  <input
+                    type="text"
+                    value={processMonitorName}
+                    onChange={(event) => setProcessMonitorName(event.target.value)}
+                    placeholder="My Process Monitor"
+                    maxLength={150}
+                    required
+                  />
+                </label>
+
+                <label>
+                  Desktop agent
+                  <select
+                    value={selectedAgentId ?? ''}
+                    onChange={(event) =>
+                      setSelectedAgentId(
+                        event.target.value ? Number(event.target.value) : null,
+                      )
+                    }
+                    required
+                  >
+                    <option value="">Select an agent</option>
+                    {agents.map((agent) => (
+                      <option key={agent.id} value={agent.id}>
+                        {agent.name} — {agent.hostname}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  Monitoring interval (seconds)
+                  <input
+                    type="number"
+                    value={processMonitorInterval}
+                    onChange={(event) =>
+                      setProcessMonitorInterval(event.target.value)
+                    }
+                    min={5}
+                    max={3600}
+                    step={1}
+                    required
+                  />
+                </label>
+
+                <h4>Monitoring options</h4>
+
+                <label>
+                  <input type="checkbox" checked={monitorCpu}
+                    onChange={(event) => setMonitorCpu(event.target.checked)} />
+                  Monitor CPU changes
+                </label>
+
+                <label>
+                  <input type="checkbox" checked={monitorMemory}
+                    onChange={(event) => setMonitorMemory(event.target.checked)} />
+                  Monitor memory changes
+                </label>
+
+                <label>
+                  <input type="checkbox" checked={monitorHealth}
+                    onChange={(event) => setMonitorHealth(event.target.checked)} />
+                  Monitor process health
+                </label>
+
+                <label>
+                  <input type="checkbox" checked={trackNewProcesses}
+                    onChange={(event) => setTrackNewProcesses(event.target.checked)} />
+                  Track newly started processes
+                </label>
+
+                <label>
+                  <input type="checkbox" checked={trackTerminatedProcesses}
+                    onChange={(event) =>
+                      setTrackTerminatedProcesses(event.target.checked)
+                    } />
+                  Track terminated processes
+                </label>
+
+                {createProcessMonitorError && (
+                  <div className="login-error">{createProcessMonitorError}</div>
+                )}
+
+                <div className="page-heading-actions">
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={creatingProcessMonitor || agents.length === 0}
+                  >
+                    {creatingProcessMonitor ? 'Creating...' : 'Create Monitor'}
+                  </button>
+
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => setProcessMonitorFormOpen(false)}
+                    disabled={creatingProcessMonitor}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          {loadingProcessMonitor && (
+            <p className="subtitle">Loading process monitoring data...</p>
+          )}
+
+          {processMonitorError && (
+            <div className="login-error">{processMonitorError}</div>
+          )}
+
+          {!loadingProcessMonitor &&
+            !processMonitorError &&
+            processMonitorSessions.length === 0 && (
+              <p className="subtitle">
+                No process monitoring sessions found. Create a monitor to get started.
+              </p>
+            )}
+
+          {processMonitorSessions.find(
+            (session) => session.session_uid === selectedProcessMonitorUid,
+          ) && (
+            <>
+              <div className="metric-grid">
+                <MetricCard
+                  title="Total Events"
+                  value={String(processMonitorEvents.length)}
+                  change="Latest 100 recorded events"
+                  icon="◉"
+                  color="purple"
+                />
+
+                <MetricCard
+                  title="Monitoring Interval"
+                  value={`${processMonitorSessions.find(
+                    (session) => session.session_uid === selectedProcessMonitorUid,
+                  )?.task_config.interval_seconds ?? 10} sec`}
+                  change="Between snapshots"
+                  icon="◷"
+                  color="blue"
+                />
+
+                <MetricCard
+                  title="Agent"
+                  value={
+                    agents.find(
+                      (agent) =>
+                        agent.id ===
+                        processMonitorSessions.find(
+                          (session) =>
+                            session.session_uid === selectedProcessMonitorUid,
+                        )?.agent_id,
+                    )?.name ?? 'Unknown'
+                  }
+                  change="Connected desktop agent"
+                  icon="⌘"
+                  color="green"
+                />
+
+                <MetricCard
+                  title="Session Status"
+                  value={
+                    processMonitorSessions.find(
+                      (session) => session.session_uid === selectedProcessMonitorUid,
+                    )?.status ?? 'Unknown'
+                  }
+                  change="Current state"
+                  icon="◎"
+                  color="orange"
+                />
+              </div>
+
+              <div className="panel monitor-session-details">
+                <div className="panel-header">
+                  <div>
+                    <p className="eyebrow">PROCESS EVENT HISTORY</p>
+                    <h2>
+                      {
+                        processMonitorSessions.find(
+                          (session) =>
+                            session.session_uid === selectedProcessMonitorUid,
+                        )?.name
+                      }
+                    </h2>
+                  </div>
+                </div>
+                <div className="process-event-filters">
+                  <button
+                    className={processEventFilter === 'all' ? 'active' : ''}
+                    onClick={() => setProcessEventFilter('all')}
+                  >
+                    All Events ({processMonitorEvents.length})
+                  </button>
+
+                  <button
+                    className={processEventFilter === 'process_started' ? 'active' : ''}
+                    onClick={() => setProcessEventFilter('process_started')}
+                  >
+                    Started ({processMonitorEvents.filter(e => e.event_type === 'process_started').length})
+                  </button>
+
+                  <button
+                    className={processEventFilter === 'process_terminated' ? 'active' : ''}
+                    onClick={() => setProcessEventFilter('process_terminated')}
+                  >
+                    Terminated ({processMonitorEvents.filter(e => e.event_type === 'process_terminated').length})
+                  </button>
+
+                  <button
+                    className={processEventFilter === 'process_changed' ? 'active' : ''}
+                    onClick={() => setProcessEventFilter('process_changed')}
+                  >
+                    Changed ({processMonitorEvents.filter(e => e.event_type === 'process_changed').length})
+                  </button>
+                </div>
+
+                {processMonitorEvents.length === 0 ? (
+                  <p className="subtitle">
+                    No process events recorded yet. Events will appear when monitored
+                    processes change.
+                  </p>
+                ) : (
+                  <div className="table-container process-event-table-container">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Event</th>
+                          <th>Process</th>
+                          <th>PID</th>
+                          <th>Recorded At</th>
+                          <th>Changes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {processMonitorEvents
+                          .filter((event) =>
+                            processEventFilter === 'all'
+                              ? true
+                              : event.event_type === processEventFilter,
+                          )
+                          .map((event) => (
+                          <tr key={event.id}>
+                            <td>
+                              <span className={`status-badge ${event.event_type}`}>
+                                {event.event_type.replaceAll('_', ' ')}
+                              </span>
+                            </td>
+                            <td>{event.process_name}</td>
+                            <td>{event.pid}</td>
+                            <td>{formatDateTime(event.recorded_at)}</td>
+                            <td>
+                              <div className="process-event-changes">
+                                {getProcessEventChanges(event).map((change, index) => (
+                                  <span key={index}>{change}</span>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* ADD PAGINATION HERE */}
+                <div className="process-event-pagination">
+                  <span>
+                    Showing {processEventPage * PROCESS_EVENTS_PER_PAGE + 1}–
+                    {processEventPage * PROCESS_EVENTS_PER_PAGE + processMonitorEvents.length}
+                    {' '}events · Page {processEventPage + 1}
+                  </span>
+
+                  <div>
+                    <button
+                      disabled={processEventPage === 0 || loadingProcessMonitor}
+                      onClick={() => setProcessEventPage((page) => page - 1)}
+                    >
+                      ← Previous
+                    </button>
+
+                    <button
+                      disabled={!hasMoreProcessEvents || loadingProcessMonitor}
+                      onClick={() => setProcessEventPage((page) => page + 1)}
+                    >
+                      Next →
+                    </button>
+                  </div>
+                </div>
+
+              </div>
+            </>
+          )}
+          </section>
+        )}
         {activeNav === 'Activity Logs' && (
           <section className="panel activity-panel">
             <div className="panel-header">

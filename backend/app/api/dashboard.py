@@ -79,7 +79,7 @@ def get_dashboard_overview(
     processes = get_latest_process_snapshot(
         db=db,
         agent_id=agent.id,
-    )
+    ) or []
 
     return {
         "agent": {
