@@ -625,6 +625,107 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
       setProcessMonitorActionLoading(false)
     }
   }
+
+  async function handleExportProcessMonitorCsv() {
+    if (!token || !selectedProcessMonitorUid) return
+
+    setProcessMonitorActionError('')
+    setProcessMonitorActionLoading(true)
+
+    try {
+      const batchSize = 500
+      let offset = 0
+      let allEvents: ProcessMonitorEvent[] = []
+
+      while (true) {
+        const batch = await apiRequest<ProcessMonitorEvent[]>(
+          `/sessions/${selectedProcessMonitorUid}/process-events?limit=${batchSize}&offset=${offset}`,
+          token,
+        )
+
+        allEvents = [...allEvents, ...batch]
+        offset += batch.length
+
+        if (batch.length < batchSize) break
+      }
+
+      const filteredEvents = allEvents.filter((event) =>
+        processEventFilter === 'all'
+          ? true
+          : event.event_type === processEventFilter,
+      )
+
+      if (filteredEvents.length === 0) {
+        setProcessMonitorActionError('No events available to export.')
+        return
+      }
+
+      const headers = [
+        'Event ID',
+        'Event Type',
+        'Process Name',
+        'PID',
+        'Process Creation Time',
+        'Recorded At',
+        'Previous Data',
+        'Current Data',
+      ]
+
+      const escapeCsvValue = (value: unknown) => {
+        let text =
+          value === null || value === undefined
+            ? ''
+            : typeof value === 'object'
+              ? JSON.stringify(value)
+              : String(value)
+
+        if (/^[=+\-@]/.test(text)) {
+          text = `'${text}`
+        }
+
+        return `"${text.replace(/"/g, '""')}"`
+      }
+
+      const rows = filteredEvents.map((event) => [
+        event.id,
+        event.event_type,
+        event.process_name,
+        event.pid,
+        event.process_create_time,
+        event.recorded_at,
+        event.previous_data,
+        event.current_data,
+      ])
+
+      const csvContent = [headers, ...rows]
+        .map((row) => row.map(escapeCsvValue).join(','))
+        .join('\r\n')
+
+      const blob = new Blob(['\uFEFF', csvContent], {
+        type: 'text/csv;charset=utf-8;',
+      })
+
+      const downloadUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+
+      link.href = downloadUrl
+      link.download = `process-monitor-${selectedProcessMonitorUid.slice(0, 8)}-${processEventFilter}.csv`
+
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(downloadUrl)
+    } catch (error) {
+      setProcessMonitorActionError(
+        error instanceof Error
+          ? error.message
+          : 'Failed to export process-monitor events.',
+      )
+    } finally {
+      setProcessMonitorActionLoading(false)
+    }
+  }
+
   // Load agents belonging to the logged-in user.
   useEffect(() => {
     if (!token) {
@@ -1524,13 +1625,9 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
                 <div className="panel monitor-session-details">
                   <div className="panel-header">
                     <div>
-                      <p className="eyebrow">SESSION REPORT</p>
+                      <p className="eyebrow">WEBSITE MONITOR DETAILS</p>
                       <h2>{selectedMonitorSession.name}</h2>
-                      <p className="subtitle">
-                        Details and latest result for this monitoring session.
-                      </p>
                     </div>
-
                     <span className={`status-badge ${selectedMonitorSession.status}`}>
                       {selectedMonitorSession.status}
                     </span>
@@ -2006,6 +2103,17 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
                       }
                     </h2>
                   </div>
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={handleExportProcessMonitorCsv}
+                    disabled={
+                      !selectedProcessMonitorUid ||
+                      processMonitorActionLoading
+                    }
+                  >
+                    Export CSV
+                  </button>
                 </div>
                 <div className="process-event-filters">
                   <button
