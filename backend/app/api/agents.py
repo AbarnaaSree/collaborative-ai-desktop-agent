@@ -69,6 +69,8 @@ from app.models import AgentCommand
 from datetime import datetime, timezone
 from app.schemas.agent_command import AgentCommandResponse
 from app.schemas.agent_command import AgentCommandResultRequest
+from app.schemas.agent_capability import AgentCapabilityReportRequest
+from app.services.capability_registry_service import report_agent_capabilities
 from app.services.activity_log_service import (
     create_activity_log,
     get_latest_activity_by_type,
@@ -76,6 +78,7 @@ from app.services.activity_log_service import (
 )
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
+
 
 router = APIRouter(
     prefix="/agents",
@@ -174,6 +177,45 @@ def request_stop_process(
         )
 
     return command
+
+
+@router.post(
+    "/capabilities",
+    status_code=status.HTTP_200_OK,
+)
+def report_capabilities(
+    report_data: AgentCapabilityReportRequest,
+    current_agent: Agent = Depends(get_current_agent),
+    db: Session = Depends(get_db),
+):
+    """Receive capability information from an authenticated desktop agent."""
+
+    try:
+        assignments = report_agent_capabilities(
+            db=db,
+            agent=current_agent,
+            reported_capabilities=report_data.capabilities,
+        )
+
+        return {
+            "message": "Agent capabilities reported successfully",
+            "agent_uid": current_agent.agent_uid,
+            "capabilities": [
+                {
+                    "capability_id": assignment.capability_id,
+                    "version": assignment.version,
+                    "is_enabled": assignment.is_enabled,
+                    "last_reported_at": assignment.last_reported_at,
+                }
+                for assignment in assignments
+            ],
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
 
 @router.post(
     "/heartbeat",

@@ -142,3 +142,44 @@ def test_runner_continues_when_command_result_reporting_fails(mock_client_class)
 
     mock_client.report_command_result.assert_called_once()
     mock_client.get_pending_commands.assert_called_once()
+
+
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_runner_reports_capabilities_on_startup(mock_client_class):
+    mock_client = mock_client_class.return_value
+    mock_client.report_capabilities.return_value = {
+        "capabilities": [
+            {"capability_id": 1},
+            {"capability_id": 2},
+            {"capability_id": 3},
+            {"capability_id": 4},
+            {"capability_id": 5},
+        ]
+    }
+    mock_client.get_pending_commands.return_value = []
+
+    with (
+        patch.object(runner, "collect_system_metrics", return_value={}),
+        patch.object(runner, "collect_process_snapshot", return_value=[]),
+        patch.object(runner.settings, "AGENT_HEARTBEAT_INTERVAL_SECONDS", 10000),
+        patch.object(runner.settings, "AGENT_METRIC_INTERVAL_SECONDS", 10000),
+        patch.object(runner.settings, "AGENT_PROCESS_INTERVAL_SECONDS", 10000),
+        patch.object(runner.settings, "AGENT_COMMAND_POLL_INTERVAL_SECONDS", 10000),
+        patch.object(runner.time, "monotonic", return_value=1000.0),
+        patch.object(runner.time, "sleep", side_effect=StopRunnerLoop),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    reported_capabilities = mock_client.report_capabilities.call_args.args[0]
+
+    assert len(reported_capabilities) == 5
+    assert {
+        item["capability_key"] for item in reported_capabilities
+    } == {
+        "process_monitoring",
+        "system_metrics",
+        "process_snapshot",
+        "process_control",
+        "agent_heartbeat",
+    }

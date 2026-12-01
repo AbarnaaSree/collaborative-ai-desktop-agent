@@ -63,6 +63,20 @@ class AgentAPIClient:
             response.raise_for_status()
             return response.json()
 
+    def report_capabilities(self, capabilities: list[dict]) -> dict:
+        """Report the capabilities supported by this desktop agent."""
+
+        with httpx.Client(timeout=self.timeout) as client:
+            response = client.post(
+                f"{self.base_url}/api/v1/agents/capabilities",
+                json={"capabilities": capabilities},
+                headers=self._get_headers(),
+            )
+
+            response.raise_for_status()
+            return response.json()
+
+
     def get_pending_commands(self) -> list[dict]:
         """Fetch and claim pending commands assigned to this agent."""
 

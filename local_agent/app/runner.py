@@ -27,16 +27,38 @@ def run_agent():
 
     process_interval = settings.AGENT_PROCESS_INTERVAL_SECONDS
     command_poll_interval = settings.AGENT_COMMAND_POLL_INTERVAL_SECONDS
+    capability_report_interval = heartbeat_interval
+
+    capabilities = [
+        {"capability_key": "process_monitoring", "version": "1.0.0"},
+        {"capability_key": "system_metrics", "version": "1.0.0"},
+        {"capability_key": "process_snapshot", "version": "1.0.0"},
+        {"capability_key": "process_control", "version": "1.0.0"},
+        {"capability_key": "agent_heartbeat", "version": "1.0.0"},
+    ]
 
     last_heartbeat = 0.0
     last_metrics = 0.0
     last_process = 0.0
     last_command_poll = 0.0
+    last_capability_report = -capability_report_interval
 
     logger.info("Starting desktop agent: %s", settings.AGENT_NAME)
 
     while True:
         current_time = time.monotonic()
+        if current_time - last_capability_report >= capability_report_interval:
+            try:
+                response = client.report_capabilities(capabilities)
+
+                logger.info(
+                    "Capabilities reported successfully | Count: %s",
+                    len(response["capabilities"]),
+                )
+            except Exception:
+                logger.exception("Capability reporting failed")
+
+            last_capability_report = time.monotonic()
 
         if current_time - last_heartbeat >= heartbeat_interval:
             try:

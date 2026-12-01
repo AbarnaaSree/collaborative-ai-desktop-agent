@@ -8,7 +8,13 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.core.database import Base, get_db
-from app.models import Team, TeamMember, Agent
+from app.models import (
+    Team,
+    TeamMember,
+    Agent,
+    AgentCapabilityAssignment,
+)
+from app.services.capability_registry_service import seed_capabilities
 
 
 @pytest.fixture
@@ -92,6 +98,18 @@ def register_agent_and_get_token(client, email):
     assert response.status_code == 201
 
     return response.json()["agent_token"]
+
+
+def seed_test_capability_catalog():
+    """Seed the capability catalog in the isolated test database."""
+
+    db_generator = app.dependency_overrides[get_db]()
+    db = next(db_generator)
+
+    try:
+        seed_capabilities(db)
+    finally:
+        db_generator.close()
 
 
 def create_team_membership(
@@ -2944,3 +2962,126 @@ def test_compare_empty_snapshot_with_populated_snapshot(client):
     assert data["removed_processes"] == []
     assert data["changed_processes"] == []
     assert data["unchanged_processes"] == []
+
+
+def test_agent_reports_capabilities_api(client):
+    """Test successful capability reporting."""
+
+    seed_test_capability_catalog()
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "capability-report@example.com",
+    )
+
+    response = client.post(
+        "/api/v1/agents/capabilities",
+        headers={"Authorization": f"Bearer {agent_token}"},
+        json={
+            "capabilities": [
+                {"capability_key": "process_monitoring", "version": "1.0.0"},
+                {"capability_key": "system_metrics", "version": "1.2.0"},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+    assert data["message"] == "Agent capabilities reported successfully"
+    assert len(data["capabilities"]) == 2
+    assert all(item["is_enabled"] for item in data["capabilities"])
+
+
+def test_agent_capability_report_updates_existing_assignment(client):
+    """Ensure repeated reports update rather than duplicate assignments."""
+
+    seed_test_capability_catalog()
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "capability-update@example.com",
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    first_response = client.post(
+        "/api/v1/agents/capabilities",
+        headers=headers,
+        json={
+            "capabilities": [
+                {"capability_key": "process_monitoring", "version": "1.0.0"},
+            ],
+        },
+    )
+
+    second_response = client.post(
+        "/api/v1/agents/capabilities",
+        headers=headers,
+        json={
+            "capabilities": [
+                {"capability_key": "process_monitoring", "version": "2.0.0"},
+            ],
+        },
+    )
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    assert second_response.json()["capabilities"][0]["version"] == "2.0.0"
+
+    db_generator = app.dependency_overrides[get_db]()
+    db = next(db_generator)
+
+    try:
+        assignments = db.query(AgentCapabilityAssignment).all()
+        assert len(assignments) == 1
+        assert assignments[0].version == "2.0.0"
+    finally:
+        db_generator.close()
+
+
+def test_agent_cannot_report_unknown_capability(client):
+    """Reject unknown capabilities without saving partial assignments."""
+
+    seed_test_capability_catalog()
+
+    agent_token = register_agent_and_get_token(
+        client,
+        "unknown-capability@example.com",
+    )
+
+    response = client.post(
+        "/api/v1/agents/capabilities",
+        headers={"Authorization": f"Bearer {agent_token}"},
+        json={
+            "capabilities": [
+                {"capability_key": "process_monitoring", "version": "1.0.0"},
+                {"capability_key": "unknown_capability", "version": "1.0.0"},
+            ],
+        },
+    )
+
+    assert response.status_code == 422
+    assert "Unknown or inactive capability" in response.json()["detail"]
+
+    db_generator = app.dependency_overrides[get_db]()
+    db = next(db_generator)
+
+    try:
+        assert db.query(AgentCapabilityAssignment).count() == 0
+    finally:
+        db_generator.close()
+
+
+def test_agent_capability_reporting_requires_authentication(client):
+    """Reject capability reports without agent authentication."""
+
+    response = client.post(
+        "/api/v1/agents/capabilities",
+        json={
+            "capabilities": [
+                {"capability_key": "process_monitoring", "version": "1.0.0"},
+            ],
+        },
+    )
+
+    assert response.status_code == 401

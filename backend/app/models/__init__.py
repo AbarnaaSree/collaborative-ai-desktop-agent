@@ -11,6 +11,8 @@ from app.models.agent_session import AgentSession
 from app.models.website_monitor_check import WebsiteMonitorCheck
 from app.models.process_monitor_event import ProcessMonitorEvent
 from app.models.agent_process_snapshot import AgentProcessSnapshot
+from app.models.agent_capability import AgentCapability
+from app.models.agent_capability_assignment import AgentCapabilityAssignment
 
 __all__ = [
     "User",
@@ -26,4 +28,6 @@ __all__ = [
     "ActivityLog",
     "WebsiteMonitorCheck",
     "ProcessMonitorEvent",
+    "AgentCapability",
+    "AgentCapabilityAssignment",
 ]
