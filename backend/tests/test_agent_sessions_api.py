@@ -1,4 +1,5 @@
 import pytest
+import socket
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -21,6 +22,13 @@ from app.models import AgentProcessSnapshot
 from app.schemas.agent_process import AgentProcessSnapshotCreate
 from app.services.agent_process_service import store_process_snapshot
 
+
+def get_test_website_url():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    return f"http://localhost:{port}"
 @pytest.fixture
 def client(monkeypatch):
     """Create an isolated database and API test client."""
@@ -127,7 +135,7 @@ def test_create_agent_session_api(client):
             "name": "Test Website Monitor",
             "agent_type": "website_monitor",
             "task_config": {
-                "url": "https://example.com",
+                "url": get_test_website_url(),
                 "interval_seconds": 60,
             },
         },
@@ -145,6 +153,63 @@ def test_create_agent_session_api(client):
     assert data["owner_id"] > 0
 
 
+@pytest.mark.parametrize(
+    "task_config",
+    [
+        {},
+        {"url": ""},
+        {"url": "ftp://localhost"},
+        {"url": "https://"},
+        {"url": "https://user:pass@localhost"},
+        {"url": get_test_website_url(), "interval_seconds": 4},
+        {"url": get_test_website_url(), "interval_seconds": 3601},
+        {"url": get_test_website_url(), "interval_seconds": True},
+        {"url": get_test_website_url(), "unknown_option": True},
+    ],
+)
+def test_create_website_monitor_rejects_invalid_configuration(
+    client,
+    task_config,
+):
+    token = register_and_login_session_user(
+        client,
+        "invalid-website-config@example.com",
+    )
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Invalid Website Monitor",
+            "agent_type": "website_monitor",
+            "task_config": task_config,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_create_website_monitor_applies_default_interval(client):
+    token = register_and_login_session_user(
+        client,
+        "website-default-interval@example.com",
+    )
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Website Monitor Default",
+            "agent_type": "website_monitor",
+            "task_config": {
+                "url": get_test_website_url(),
+            },
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["task_config"]["interval_seconds"] == 60
+
 def test_list_agent_sessions_api(client):
     token = register_and_login_session_user(
         client,
@@ -159,7 +224,7 @@ def test_list_agent_sessions_api(client):
             json={
                 "name": name,
                 "agent_type": "website_monitor",
-                "task_config": {},
+                "task_config": {"url": get_test_website_url()},
             },
         )
         assert response.status_code == 201
@@ -190,7 +255,7 @@ def test_get_agent_session_by_uid_api(client):
         json={
             "name": "Retrieve Session",
             "agent_type": "website_monitor",
-            "task_config": {},
+            "task_config": {"url": get_test_website_url()},
         },
     )
     assert create_response.status_code == 201
@@ -222,7 +287,7 @@ def test_user_cannot_access_another_users_session(client):
         json={
             "name": "Private Session",
             "agent_type": "website_monitor",
-            "task_config": {},
+            "task_config": {"url": get_test_website_url()},
         },
     )
     assert create_response.status_code == 201
@@ -261,7 +326,7 @@ def create_test_session(client, token, name="Lifecycle Test Session"):
         json={
             "name": name,
             "agent_type": "website_monitor",
-            "task_config": {},
+            "task_config": {"url": get_test_website_url()},
         },
     )
 
@@ -486,6 +551,7 @@ def test_website_monitor_session_saves_result(client, monkeypatch):
         "runner-test@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -493,7 +559,7 @@ def test_website_monitor_session_saves_result(client, monkeypatch):
         json={
             "name": "Runner Website Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -524,7 +590,7 @@ def test_website_monitor_session_saves_result(client, monkeypatch):
 
     saved = session_runner.execute_website_monitor_check(
         session_uid,
-        "https://example.com",
+        website_url,
     )
     assert saved is True
 
@@ -537,7 +603,7 @@ def test_website_monitor_session_saves_result(client, monkeypatch):
 
     data = response.json()
     assert data["status"] == "running"
-    assert data["result"]["url"] == "https://example.com"
+    assert data["result"]["url"] == website_url
     assert data["result"]["is_available"] is True
     assert data["result"]["status_code"] == 200
     assert data["result"]["response_time_ms"] == 123.45
@@ -559,7 +625,7 @@ def test_website_monitor_session_saves_result(client, monkeypatch):
         )
 
         assert len(history) == 1
-        assert history[0].url == "https://example.com"
+        assert history[0].url == website_url
         assert history[0].is_available is True
         assert history[0].status_code == 200
         assert history[0].response_time_ms == 123.45
@@ -602,6 +668,7 @@ def test_get_website_monitor_history_returns_newest_first(client):
         "history-test@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -609,7 +676,7 @@ def test_get_website_monitor_history_returns_newest_first(client):
         json={
             "name": "History Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -629,7 +696,7 @@ def test_get_website_monitor_history_returns_newest_first(client):
             [
                 WebsiteMonitorCheck(
                     session_id=session_id,
-                    url="https://example.com",
+                    url=website_url,
                     is_available=True,
                     status_code=200,
                     response_time_ms=120.0,
@@ -638,7 +705,7 @@ def test_get_website_monitor_history_returns_newest_first(client):
                 ),
                 WebsiteMonitorCheck(
                     session_id=session_id,
-                    url="https://example.com",
+                    url=website_url,
                     is_available=False,
                     status_code=503,
                     response_time_ms=250.0,
@@ -674,7 +741,7 @@ def test_get_website_monitor_analytics(client):
         "analytics-test@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
-
+    website_url = get_test_website_url()
     create_response = client.post(
         "/api/v1/sessions",
         headers=headers,
@@ -682,7 +749,7 @@ def test_get_website_monitor_analytics(client):
             "name": "Analytics Test",
             "agent_type": "website_monitor",
             "task_config": {
-                "url": "https://example.com",
+                "url": website_url,
                 "interval_seconds": 60,
             },
         },
@@ -700,7 +767,7 @@ def test_get_website_monitor_analytics(client):
         db.add_all([
             WebsiteMonitorCheck(
                 session_id=session_id,
-                url="https://example.com",
+                url=website_url,
                 is_available=True,
                 status_code=200,
                 response_time_ms=100.0,
@@ -708,7 +775,7 @@ def test_get_website_monitor_analytics(client):
             ),
             WebsiteMonitorCheck(
                 session_id=session_id,
-                url="https://example.com",
+                url=website_url,
                 is_available=False,
                 status_code=503,
                 response_time_ms=500.0,
@@ -717,7 +784,7 @@ def test_get_website_monitor_analytics(client):
             ),
             WebsiteMonitorCheck(
                 session_id=session_id,
-                url="https://example.com",
+                url=website_url,
                 is_available=True,
                 status_code=200,
                 response_time_ms=200.0,
@@ -757,6 +824,7 @@ def test_other_user_cannot_access_website_monitor_history(client):
         client,
         "history-other@example.com",
     )
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -766,7 +834,7 @@ def test_other_user_cannot_access_website_monitor_history(client):
         json={
             "name": "Private History",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -832,6 +900,7 @@ def test_execute_website_monitor_check_saves_dns_failure(
         "dns-failure@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -839,7 +908,7 @@ def test_execute_website_monitor_check_saves_dns_failure(
         json={
             "name": "DNS Failure Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -869,7 +938,7 @@ def test_execute_website_monitor_check_saves_dns_failure(
 
     saved = session_runner.execute_website_monitor_check(
         session_uid,
-        "https://example.com",
+        website_url,
     )
     assert saved is True
 
@@ -1662,7 +1731,7 @@ def test_website_monitor_analytics_with_empty_history(client):
         "analytics-empty@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
-
+    website_url = get_test_website_url()
     create_response = client.post(
         "/api/v1/sessions",
         headers=headers,
@@ -1670,7 +1739,7 @@ def test_website_monitor_analytics_with_empty_history(client):
             "name": "Empty Analytics",
             "agent_type": "website_monitor",
             "task_config": {
-                "url": "https://example.com",
+                "url": website_url,
                 "interval_seconds": 60,
             },
         },
@@ -1708,6 +1777,7 @@ def test_website_monitor_analytics_rejects_invalid_period(
         f"analytics-period-{period_hours}@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -1715,7 +1785,7 @@ def test_website_monitor_analytics_rejects_invalid_period(
         json={
             "name": "Invalid Period Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -1748,14 +1818,14 @@ def test_other_user_cannot_access_website_monitor_analytics(client):
         client,
         "analytics-other@example.com",
     )
-
+    website_url = get_test_website_url()
     create_response = client.post(
         "/api/v1/sessions",
         headers={"Authorization": f"Bearer {owner_token}"},
         json={
             "name": "Private Analytics",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -1812,6 +1882,7 @@ def test_website_monitor_failure_creates_incident(client, monkeypatch):
         "incident-test@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -1819,7 +1890,7 @@ def test_website_monitor_failure_creates_incident(client, monkeypatch):
         json={
             "name": "Incident Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url":  website_url },
         },
     )
     assert create_response.status_code == 201
@@ -1850,7 +1921,7 @@ def test_website_monitor_failure_creates_incident(client, monkeypatch):
 
     saved = session_runner.execute_website_monitor_check(
         session_uid,
-        "https://example.com",
+        website_url,
     )
     assert saved is True
 
@@ -1872,7 +1943,7 @@ def test_website_monitor_failure_creates_incident(client, monkeypatch):
         assert len(incidents) == 1
 
         incident = incidents[0]
-        assert incident.url == "https://example.com"
+        assert incident.url ==  website_url
         assert incident.status == "open"
         assert incident.failure_count == 1
         assert incident.detected_at is not None
@@ -1892,6 +1963,7 @@ def test_consecutive_website_failures_update_same_incident(
         "consecutive-incidents@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -1899,7 +1971,7 @@ def test_consecutive_website_failures_update_same_incident(
         json={
             "name": "Consecutive Failure Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -1931,7 +2003,7 @@ def test_consecutive_website_failures_update_same_incident(
     for _ in range(3):
         assert session_runner.execute_website_monitor_check(
             session_uid,
-            "https://example.com",
+            website_url,
         ) is True
 
     db = session_runner.SessionLocal()
@@ -1964,6 +2036,7 @@ def test_website_monitor_success_resolves_incident(client, monkeypatch):
         "incident-recovery@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -1971,7 +2044,7 @@ def test_website_monitor_success_resolves_incident(client, monkeypatch):
         json={
             "name": "Incident Recovery Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert create_response.status_code == 201
@@ -2015,12 +2088,12 @@ def test_website_monitor_success_resolves_incident(client, monkeypatch):
 
     assert session_runner.execute_website_monitor_check(
         session_uid,
-        "https://example.com",
+        website_url,
     ) is True
 
     assert session_runner.execute_website_monitor_check(
         session_uid,
-        "https://example.com",
+        website_url,
     ) is True
 
     db = session_runner.SessionLocal()
@@ -2057,6 +2130,7 @@ def test_new_failure_after_recovery_creates_new_incident(
         "repeated-outage@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     response = client.post(
         "/api/v1/sessions",
@@ -2064,7 +2138,7 @@ def test_new_failure_after_recovery_creates_new_incident(
         json={
             "name": "Repeated Outage Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert response.status_code == 201
@@ -2102,7 +2176,7 @@ def test_new_failure_after_recovery_creates_new_incident(
     for _ in range(3):
         assert session_runner.execute_website_monitor_check(
             session_uid,
-            "https://example.com",
+            website_url,
         ) is True
 
     db = session_runner.SessionLocal()
@@ -2148,10 +2222,15 @@ def test_website_monitor_incidents_are_isolated_by_session(
 
     session_uids = []
 
-    for name, url in [
-        ("Monitor One", "https://example.com"),
-        ("Monitor Two", "https://example.org"),
-    ]:
+    website_urls = [
+        get_test_website_url(),
+        get_test_website_url(),
+    ]
+
+    for name, url in zip(
+        ["Monitor One", "Monitor Two"],
+        website_urls,
+    ):
         response = client.post(
             "/api/v1/sessions",
             headers=headers,
@@ -2190,7 +2269,7 @@ def test_website_monitor_incidents_are_isolated_by_session(
 
     for session_uid, url in zip(
         session_uids,
-        ["https://example.com", "https://example.org"],
+        website_urls,
     ):
         assert session_runner.execute_website_monitor_check(
             session_uid,
@@ -2232,6 +2311,7 @@ def test_website_monitor_incidents_returns_newest_first_with_pagination(client):
         "incident-api-test@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     response = client.post(
         "/api/v1/sessions",
@@ -2239,7 +2319,7 @@ def test_website_monitor_incidents_returns_newest_first_with_pagination(client):
         json={
             "name": "Incident API Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
     assert response.status_code == 201
@@ -2262,7 +2342,7 @@ def test_website_monitor_incidents_returns_newest_first_with_pagination(client):
             db.add(
                 WebsiteMonitorIncident(
                     session_id=session.id,
-                    url="https://example.com",
+                    url=website_url,
                     status="resolved",
                     detected_at=detected_at,
                     last_failure_at=detected_at,
@@ -2305,13 +2385,15 @@ def test_website_monitor_incidents_returns_empty_list(client):
     )
     headers = {"Authorization": f"Bearer {token}"}
 
+    website_url = get_test_website_url()
+
     response = client.post(
         "/api/v1/sessions",
         headers=headers,
         json={
             "name": "Empty Incident Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2335,6 +2417,7 @@ def test_other_user_cannot_access_website_monitor_incidents(client):
         client,
         "incident-other@example.com",
     )
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -2342,9 +2425,10 @@ def test_other_user_cannot_access_website_monitor_incidents(client):
         json={
             "name": "Private Incident Session",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
+
 
     assert create_response.status_code == 201
     session_uid = create_response.json()["session_uid"]
@@ -2362,6 +2446,7 @@ def test_website_monitor_incidents_require_authentication(client):
         client,
         "incident-auth@example.com",
     )
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -2369,7 +2454,7 @@ def test_website_monitor_incidents_require_authentication(client):
         json={
             "name": "Incident Authentication Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2433,6 +2518,7 @@ def test_website_monitor_incidents_validate_pagination(
         "incident-pagination-validation@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -2440,7 +2526,7 @@ def test_website_monitor_incidents_validate_pagination(
         json={
             "name": "Pagination Validation Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2460,6 +2546,7 @@ def test_website_monitor_incident_summary_with_empty_history(client):
         "empty-incident-summary@example.com",
     )
     headers = {"Authorization": f"Bearer {token}"}
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -2467,7 +2554,7 @@ def test_website_monitor_incident_summary_with_empty_history(client):
         json={
             "name": "Empty Incident Summary",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2499,13 +2586,15 @@ def test_website_monitor_incident_summary_with_mixed_incidents(client):
     )
     headers = {"Authorization": f"Bearer {token}"}
 
+    website_url = get_test_website_url()
+
     create_response = client.post(
         "/api/v1/sessions",
         headers=headers,
         json={
             "name": "Mixed Incident Summary",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2526,7 +2615,7 @@ def test_website_monitor_incident_summary_with_mixed_incidents(client):
         incidents = [
             WebsiteMonitorIncident(
                 session_id=session.id,
-                url="https://example.com",
+                url=website_url,
                 status="resolved",
                 detected_at=base_time - timedelta(hours=3),
                 last_failure_at=base_time - timedelta(hours=2),
@@ -2535,7 +2624,7 @@ def test_website_monitor_incident_summary_with_mixed_incidents(client):
             ),
             WebsiteMonitorIncident(
                 session_id=session.id,
-                url="https://example.com",
+                url=website_url,
                 status="resolved",
                 detected_at=base_time - timedelta(hours=1),
                 last_failure_at=base_time - timedelta(minutes=40),
@@ -2544,7 +2633,7 @@ def test_website_monitor_incident_summary_with_mixed_incidents(client):
             ),
             WebsiteMonitorIncident(
                 session_id=session.id,
-                url="https://example.com",
+                url=website_url,
                 status="open",
                 detected_at=base_time - timedelta(minutes=10),
                 last_failure_at=base_time,
@@ -2583,6 +2672,7 @@ def test_other_user_cannot_access_website_monitor_incident_summary(client):
         client,
         "summary-other@example.com",
     )
+    website_url = get_test_website_url()
 
     create_response = client.post(
         "/api/v1/sessions",
@@ -2590,7 +2680,7 @@ def test_other_user_cannot_access_website_monitor_incident_summary(client):
         json={
             "name": "Private Incident Summary",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2609,14 +2699,14 @@ def test_website_monitor_incident_summary_requires_authentication(client):
         client,
         "summary-auth@example.com",
     )
-
+    website_url = get_test_website_url()
     create_response = client.post(
         "/api/v1/sessions",
         headers={"Authorization": f"Bearer {token}"},
         json={
             "name": "Summary Authentication Test",
             "agent_type": "website_monitor",
-            "task_config": {"url": "https://example.com"},
+            "task_config": {"url": website_url},
         },
     )
 
@@ -2634,6 +2724,7 @@ def test_website_monitor_incident_summary_rejects_process_monitor_session(client
         client,
         "summary-process@example.com",
     )
+    website_url = get_test_website_url()
     agent_id = register_session_test_agent(client, token)
 
     create_response = client.post(
