@@ -122,6 +122,27 @@ interface WebsiteMonitorAnalytics {
   estimated_downtime_seconds: number
 }
 
+interface WebsiteMonitorIncident {
+  id: number
+  session_id: number
+  url: string
+  status: 'open' | 'resolved'
+  detected_at: string
+  last_failure_at: string
+  resolved_at: string | null
+  failure_count: number
+  created_at: string
+  updated_at: string
+}
+
+interface WebsiteMonitorIncidentSummary {
+  total_incidents: number
+  open_incidents: number
+  resolved_incidents: number
+  total_failures: number
+  latest_detected_at: string | null
+  latest_resolved_at: string | null
+}
 interface ProcessMonitorSession {
   id: number
   session_uid: string
@@ -316,32 +337,41 @@ function App() {
   const [monitorAnalyticsPeriod, setMonitorAnalyticsPeriod] = useState('24')
   const [loadingMonitorAnalytics, setLoadingMonitorAnalytics] = useState(false)
   const [monitorAnalyticsError, setMonitorAnalyticsError] = useState('')
+  const [monitorIncidents, setMonitorIncidents] =
+    useState<WebsiteMonitorIncident[]>([])
+  const [monitorIncidentSummary, setMonitorIncidentSummary] =
+    useState<WebsiteMonitorIncidentSummary | null>(null)
+  const [loadingMonitorIncidents, setLoadingMonitorIncidents] = useState(false)
+  const [monitorIncidentError, setMonitorIncidentError] = useState('')
+  const [monitorIncidentFilter, setMonitorIncidentFilter] = useState<
+    'all' | 'open' | 'resolved'
+  >('all')
   const [processMonitorRefreshKey, setProcessMonitorRefreshKey] = useState(0)
   const [processMonitorSessions, setProcessMonitorSessions] =
   useState<ProcessMonitorSession[]>([])
-const [selectedProcessMonitorUid, setSelectedProcessMonitorUid] = useState('')
-const [processMonitorEvents, setProcessMonitorEvents] =
-  useState<ProcessMonitorEvent[]>([])
-const [processEventFilter, setProcessEventFilter] = useState<
-  'all' | 'process_started' | 'process_terminated' | 'process_changed'
->('all')
-const [processEventPage, setProcessEventPage] = useState(0)
-const PROCESS_EVENTS_PER_PAGE = 100
-const [hasMoreProcessEvents, setHasMoreProcessEvents] = useState(false)
-const [loadingProcessMonitor, setLoadingProcessMonitor] = useState(false)
-const [processMonitorError, setProcessMonitorError] = useState('')
-const [processMonitorActionLoading, setProcessMonitorActionLoading] = useState(false)
-const [processMonitorActionError, setProcessMonitorActionError] = useState('')
-const [processMonitorFormOpen, setProcessMonitorFormOpen] = useState(false)
-const [processMonitorName, setProcessMonitorName] = useState('')
-const [processMonitorInterval, setProcessMonitorInterval] = useState('10')
-const [creatingProcessMonitor, setCreatingProcessMonitor] = useState(false)
-const [createProcessMonitorError, setCreateProcessMonitorError] = useState('')
-const [monitorCpu, setMonitorCpu] = useState(true)
-const [monitorMemory, setMonitorMemory] = useState(true)
-const [monitorHealth, setMonitorHealth] = useState(true)
-const [trackNewProcesses, setTrackNewProcesses] = useState(true)
-const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
+  const [selectedProcessMonitorUid, setSelectedProcessMonitorUid] = useState('')
+  const [processMonitorEvents, setProcessMonitorEvents] =
+    useState<ProcessMonitorEvent[]>([])
+  const [processEventFilter, setProcessEventFilter] = useState<
+    'all' | 'process_started' | 'process_terminated' | 'process_changed'
+  >('all')
+  const [processEventPage, setProcessEventPage] = useState(0)
+  const PROCESS_EVENTS_PER_PAGE = 100
+  const [hasMoreProcessEvents, setHasMoreProcessEvents] = useState(false)
+  const [loadingProcessMonitor, setLoadingProcessMonitor] = useState(false)
+  const [processMonitorError, setProcessMonitorError] = useState('')
+  const [processMonitorActionLoading, setProcessMonitorActionLoading] = useState(false)
+  const [processMonitorActionError, setProcessMonitorActionError] = useState('')
+  const [processMonitorFormOpen, setProcessMonitorFormOpen] = useState(false)
+  const [processMonitorName, setProcessMonitorName] = useState('')
+  const [processMonitorInterval, setProcessMonitorInterval] = useState('10')
+  const [creatingProcessMonitor, setCreatingProcessMonitor] = useState(false)
+  const [createProcessMonitorError, setCreateProcessMonitorError] = useState('')
+  const [monitorCpu, setMonitorCpu] = useState(true)
+  const [monitorMemory, setMonitorMemory] = useState(true)
+  const [monitorHealth, setMonitorHealth] = useState(true)
+  const [trackNewProcesses, setTrackNewProcesses] = useState(true)
+  const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
   const [loadingAgents, setLoadingAgents] = useState(false)
   const [loadingDashboard, setLoadingDashboard] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
@@ -1195,6 +1225,63 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
     monitorAnalyticsPeriod,
     monitorRefreshKey,
   ])
+  // Load incidents and incident summary for the selected website-monitor session.
+  useEffect(() => {
+    if (!token || !selectedMonitorUid) {
+      setMonitorIncidents([])
+      setMonitorIncidentSummary(null)
+      return
+    }
+
+    let cancelled = false
+
+    async function loadMonitorIncidents() {
+      setLoadingMonitorIncidents(true)
+      setMonitorIncidentError('')
+
+      try {
+        const [incidents, summary] = await Promise.all([
+          apiRequest<WebsiteMonitorIncident[]>(
+            `/sessions/${selectedMonitorUid}/incidents?limit=500&offset=0`,
+            token,
+          ),
+          apiRequest<WebsiteMonitorIncidentSummary>(
+            `/sessions/${selectedMonitorUid}/incident-summary`,
+            token,
+          ),
+        ])
+
+        if (!cancelled) {
+          setMonitorIncidents(incidents)
+          setMonitorIncidentSummary(summary)
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setMonitorIncidentError(
+            error instanceof Error
+              ? error.message
+              : 'Failed to load website-monitor incidents',
+          )
+          setMonitorIncidents([])
+          setMonitorIncidentSummary(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingMonitorIncidents(false)
+        }
+      }
+    }
+
+    loadMonitorIncidents()
+
+    return () => {
+      cancelled = true
+    }
+  }, [token, selectedMonitorUid, monitorRefreshKey])
+  const filteredMonitorIncidents = monitorIncidents.filter((incident) => {
+    if (monitorIncidentFilter === 'all') return true
+    return incident.status === monitorIncidentFilter
+  })
   const processes = dashboard?.processes ?? []
 
   const filteredProcesses = processes.filter((process) => {
@@ -1895,6 +1982,145 @@ const [trackTerminatedProcesses, setTrackTerminatedProcesses] = useState(true)
                         configured monitoring interval, not an exact outage duration.
                       </p>
                     </>
+                  )}
+                </div>
+              )}
+              {selectedMonitorUid && (
+                <div className="panel monitor-session-details">
+                  <div className="panel-header">
+                    <div>
+                      <p className="eyebrow">INCIDENT MANAGEMENT</p>
+                      <h2>Website Incidents</h2>
+                      <p className="subtitle">
+                        Track detected outages, repeated failures, and recovery events.
+                      </p>
+                    </div>
+                  </div>
+
+                  {loadingMonitorIncidents && (
+                    <p className="subtitle">Loading incident information...</p>
+                  )}
+
+                  {monitorIncidentError && (
+                    <div className="login-error">
+                      {monitorIncidentError}
+                    </div>
+                  )}
+
+                  {!loadingMonitorIncidents && monitorIncidentSummary && (
+                    <>
+                      <div className="metric-grid">
+                        <MetricCard
+                          title="Total Incidents"
+                          value={String(monitorIncidentSummary.total_incidents)}
+                          change="Recorded outage incidents"
+                          icon="⚠"
+                          color="purple"
+                        />
+
+                        <MetricCard
+                          title="Open Incidents"
+                          value={String(monitorIncidentSummary.open_incidents)}
+                          change="Awaiting recovery"
+                          icon="!"
+                          color="orange"
+                        />
+
+                        <MetricCard
+                          title="Resolved Incidents"
+                          value={String(monitorIncidentSummary.resolved_incidents)}
+                          change="Recovery detected"
+                          icon="✓"
+                          color="green"
+                        />
+
+                        <MetricCard
+                          title="Total Failures"
+                          value={String(monitorIncidentSummary.total_failures)}
+                          change="Across all incidents"
+                          icon="△"
+                          color="blue"
+                        />
+                      </div>
+
+                      <div className="monitor-session-meta">
+                        <p>
+                          <strong>Latest incident detected:</strong>{' '}
+                          {monitorIncidentSummary.latest_detected_at
+                            ? formatDateTime(monitorIncidentSummary.latest_detected_at)
+                            : 'No incidents'}
+                        </p>
+
+                        <p>
+                          <strong>Latest recovery detected:</strong>{' '}
+                          {monitorIncidentSummary.latest_resolved_at
+                            ? formatDateTime(monitorIncidentSummary.latest_resolved_at)
+                            : 'No recovery recorded'}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                  <div className="panel-header">
+                    <h3>Incident History</h3>
+
+                    <select
+                      aria-label="Filter incidents by status"
+                      value={monitorIncidentFilter}
+                      onChange={(event) =>
+                        setMonitorIncidentFilter(
+                          event.target.value as 'all' | 'open' | 'resolved',
+                        )
+                      }
+                    >
+                      <option value="all">All incidents</option>
+                      <option value="open">Open incidents</option>
+                      <option value="resolved">Resolved incidents</option>
+                    </select>
+                  </div>
+                  {loadingMonitorIncidents ? (
+                    <p className="subtitle">Loading incidents...</p>
+                  ) : filteredMonitorIncidents.length === 0 ? (
+                    <p className="subtitle">
+                      {monitorIncidentFilter === 'all'
+                        ? 'No incidents recorded for this website.'
+                        : `No ${monitorIncidentFilter} incidents found.`}
+                    </p>
+                  ) : (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Website</th>
+                            <th>Status</th>
+                            <th>Failure Count</th>
+                            <th>Detected At</th>
+                            <th>Last Failure</th>
+                            <th>Recovery Detected</th>
+                          </tr>
+                        </thead>
+
+                        <tbody>
+                          {filteredMonitorIncidents.map((incident) => (
+                            <tr key={incident.id}>
+                              <td>{incident.url}</td>
+                              <td>
+                                <span className={`status-badge ${incident.status}`}>
+                                  {incident.status}
+                                </span>
+                              </td>
+                              <td>{incident.failure_count}</td>
+                              <td>{formatDateTime(incident.detected_at)}</td>
+                              <td>{formatDateTime(incident.last_failure_at)}</td>
+                              <td>
+                                {incident.resolved_at
+                                  ? formatDateTime(incident.resolved_at)
+                                  : 'Awaiting recovery'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
                 </div>
               )}

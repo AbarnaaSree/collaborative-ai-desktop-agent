@@ -14,6 +14,7 @@ from app.models import (
     AgentSession,
     WebsiteMonitorCheck,
     ProcessMonitorEvent,
+    WebsiteMonitorIncident,
 )
 from app.api import agent_sessions as agent_sessions_api
 from app.models import AgentProcessSnapshot
@@ -1802,3 +1803,856 @@ def test_website_monitor_analytics_rejects_process_monitor_session(client):
     assert response.json()["detail"] == (
         "Analytics are only available for website-monitor sessions"
     )
+
+def test_website_monitor_failure_creates_incident(client, monkeypatch):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "incident-test@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Incident Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+    assert start_response.status_code == 200
+
+    async def fake_check_website(url):
+        return {
+            "url": url,
+            "is_available": False,
+            "status_code": 503,
+            "response_time_ms": None,
+            "error_message": "Service unavailable",
+            "checked_at": datetime.now(timezone.utc),
+        }
+
+    monkeypatch.setattr(
+        session_runner,
+        "check_website",
+        fake_check_website,
+    )
+
+    saved = session_runner.execute_website_monitor_check(
+        session_uid,
+        "https://example.com",
+    )
+    assert saved is True
+
+    db = session_runner.SessionLocal()
+
+    try:
+        session = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid == session_uid)
+            .one()
+        )
+
+        incidents = (
+            db.query(WebsiteMonitorIncident)
+            .filter(WebsiteMonitorIncident.session_id == session.id)
+            .all()
+        )
+
+        assert len(incidents) == 1
+
+        incident = incidents[0]
+        assert incident.url == "https://example.com"
+        assert incident.status == "open"
+        assert incident.failure_count == 1
+        assert incident.detected_at is not None
+        assert incident.last_failure_at is not None
+        assert incident.resolved_at is None
+    finally:
+        db.close()
+
+def test_consecutive_website_failures_update_same_incident(
+    client,
+    monkeypatch,
+):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "consecutive-incidents@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Consecutive Failure Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+    assert start_response.status_code == 200
+
+    async def fake_check_website(url):
+        return {
+            "url": url,
+            "is_available": False,
+            "status_code": 503,
+            "response_time_ms": None,
+            "error_message": "Service unavailable",
+            "checked_at": datetime.now(timezone.utc),
+        }
+
+    monkeypatch.setattr(
+        session_runner,
+        "check_website",
+        fake_check_website,
+    )
+
+    for _ in range(3):
+        assert session_runner.execute_website_monitor_check(
+            session_uid,
+            "https://example.com",
+        ) is True
+
+    db = session_runner.SessionLocal()
+
+    try:
+        session = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid == session_uid)
+            .one()
+        )
+
+        incidents = (
+            db.query(WebsiteMonitorIncident)
+            .filter(WebsiteMonitorIncident.session_id == session.id)
+            .all()
+        )
+
+        assert len(incidents) == 1
+        assert incidents[0].status == "open"
+        assert incidents[0].failure_count == 3
+        assert incidents[0].resolved_at is None
+    finally:
+        db.close()
+
+def test_website_monitor_success_resolves_incident(client, monkeypatch):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "incident-recovery@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Incident Recovery Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert create_response.status_code == 201
+
+    session_uid = create_response.json()["session_uid"]
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+    assert start_response.status_code == 200
+
+    check_results = [
+        {
+            "is_available": False,
+            "status_code": 503,
+            "response_time_ms": None,
+            "error_message": "Service unavailable",
+        },
+        {
+            "is_available": True,
+            "status_code": 200,
+            "response_time_ms": 125.0,
+            "error_message": None,
+        },
+    ]
+
+    async def fake_check_website(url):
+        result = check_results.pop(0)
+        return {
+            "url": url,
+            **result,
+            "checked_at": datetime.now(timezone.utc),
+        }
+
+    monkeypatch.setattr(
+        session_runner,
+        "check_website",
+        fake_check_website,
+    )
+
+    assert session_runner.execute_website_monitor_check(
+        session_uid,
+        "https://example.com",
+    ) is True
+
+    assert session_runner.execute_website_monitor_check(
+        session_uid,
+        "https://example.com",
+    ) is True
+
+    db = session_runner.SessionLocal()
+
+    try:
+        session = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid == session_uid)
+            .one()
+        )
+
+        incidents = (
+            db.query(WebsiteMonitorIncident)
+            .filter(WebsiteMonitorIncident.session_id == session.id)
+            .all()
+        )
+
+        assert len(incidents) == 1
+        assert incidents[0].status == "resolved"
+        assert incidents[0].failure_count == 1
+        assert incidents[0].resolved_at is not None
+        assert incidents[0].last_failure_at is not None
+    finally:
+        db.close()
+
+def test_new_failure_after_recovery_creates_new_incident(
+    client,
+    monkeypatch,
+):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "repeated-outage@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Repeated Outage Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert response.status_code == 201
+    session_uid = response.json()["session_uid"]
+
+    start_response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+    assert start_response.status_code == 200
+
+    results = [
+        (False, 503),
+        (True, 200),
+        (False, 503),
+    ]
+
+    async def fake_check_website(url):
+        available, status_code = results.pop(0)
+        return {
+            "url": url,
+            "is_available": available,
+            "status_code": status_code,
+            "response_time_ms": 100 if available else None,
+            "error_message": None if available else "Service unavailable",
+            "checked_at": datetime.now(timezone.utc),
+        }
+
+    monkeypatch.setattr(
+        session_runner,
+        "check_website",
+        fake_check_website,
+    )
+
+    for _ in range(3):
+        assert session_runner.execute_website_monitor_check(
+            session_uid,
+            "https://example.com",
+        ) is True
+
+    db = session_runner.SessionLocal()
+
+    try:
+        session = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid == session_uid)
+            .one()
+        )
+
+        incidents = (
+            db.query(WebsiteMonitorIncident)
+            .filter(WebsiteMonitorIncident.session_id == session.id)
+            .order_by(WebsiteMonitorIncident.detected_at)
+            .all()
+        )
+
+        assert len(incidents) == 2
+
+        assert incidents[0].status == "resolved"
+        assert incidents[0].failure_count == 1
+        assert incidents[0].resolved_at is not None
+
+        assert incidents[1].status == "open"
+        assert incidents[1].failure_count == 1
+        assert incidents[1].resolved_at is None
+    finally:
+        db.close()
+
+
+def test_website_monitor_incidents_are_isolated_by_session(
+    client,
+    monkeypatch,
+):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "incident-isolation@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    session_uids = []
+
+    for name, url in [
+        ("Monitor One", "https://example.com"),
+        ("Monitor Two", "https://example.org"),
+    ]:
+        response = client.post(
+            "/api/v1/sessions",
+            headers=headers,
+            json={
+                "name": name,
+                "agent_type": "website_monitor",
+                "task_config": {"url": url},
+            },
+        )
+        assert response.status_code == 201
+
+        session_uid = response.json()["session_uid"]
+        session_uids.append(session_uid)
+
+        start_response = client.post(
+            f"/api/v1/sessions/{session_uid}/start",
+            headers=headers,
+        )
+        assert start_response.status_code == 200
+
+    async def fake_check_website(url):
+        return {
+            "url": url,
+            "is_available": False,
+            "status_code": 503,
+            "response_time_ms": None,
+            "error_message": "Service unavailable",
+            "checked_at": datetime.now(timezone.utc),
+        }
+
+    monkeypatch.setattr(
+        session_runner,
+        "check_website",
+        fake_check_website,
+    )
+
+    for session_uid, url in zip(
+        session_uids,
+        ["https://example.com", "https://example.org"],
+    ):
+        assert session_runner.execute_website_monitor_check(
+            session_uid,
+            url,
+        ) is True
+
+    db = session_runner.SessionLocal()
+
+    try:
+        sessions = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid.in_(session_uids))
+            .all()
+        )
+
+        assert len(sessions) == 2
+
+        for session in sessions:
+            incidents = (
+                db.query(WebsiteMonitorIncident)
+                .filter(
+                    WebsiteMonitorIncident.session_id == session.id
+                )
+                .all()
+            )
+
+            assert len(incidents) == 1
+            assert incidents[0].status == "open"
+            assert incidents[0].failure_count == 1
+    finally:
+        db.close()
+
+
+def test_website_monitor_incidents_returns_newest_first_with_pagination(client):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "incident-api-test@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Incident API Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+    assert response.status_code == 201
+    session_uid = response.json()["session_uid"]
+
+    db = session_runner.SessionLocal()
+
+    try:
+        session = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid == session_uid)
+            .one()
+        )
+
+        base_time = datetime.now(timezone.utc)
+
+        for index in range(5):
+            detected_at = base_time + timedelta(minutes=index)
+
+            db.add(
+                WebsiteMonitorIncident(
+                    session_id=session.id,
+                    url="https://example.com",
+                    status="resolved",
+                    detected_at=detected_at,
+                    last_failure_at=detected_at,
+                    resolved_at=detected_at + timedelta(minutes=1),
+                    failure_count=index + 1,
+                )
+            )
+
+        db.commit()
+    finally:
+        db.close()
+
+    first_page = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents?limit=2&offset=0",
+        headers=headers,
+    )
+
+    assert first_page.status_code == 200
+    first_data = first_page.json()
+    assert len(first_data) == 2
+    assert first_data[0]["failure_count"] == 5
+    assert first_data[1]["failure_count"] == 4
+
+    second_page = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents?limit=2&offset=2",
+        headers=headers,
+    )
+
+    assert second_page.status_code == 200
+    second_data = second_page.json()
+    assert len(second_data) == 2
+    assert second_data[0]["failure_count"] == 3
+    assert second_data[1]["failure_count"] == 2
+
+
+def test_website_monitor_incidents_returns_empty_list(client):
+    token = register_and_login_session_user(
+        client,
+        "empty-incidents@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Empty Incident Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert response.status_code == 201
+    session_uid = response.json()["session_uid"]
+
+    incidents_response = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents",
+        headers=headers,
+    )
+
+    assert incidents_response.status_code == 200
+    assert incidents_response.json() == []
+
+def test_other_user_cannot_access_website_monitor_incidents(client):
+    owner_token = register_and_login_session_user(
+        client,
+        "incident-owner@example.com",
+    )
+    other_token = register_and_login_session_user(
+        client,
+        "incident-other@example.com",
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Private Incident Session",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Session not found"
+
+def test_website_monitor_incidents_require_authentication(client):
+    token = register_and_login_session_user(
+        client,
+        "incident-auth@example.com",
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Incident Authentication Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents",
+    )
+
+    assert response.status_code == 401
+
+def test_website_monitor_incidents_reject_process_monitor_session(client):
+    token = register_and_login_session_user(
+        client,
+        "incident-process-test@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    agent_id = register_session_test_agent(client, token)
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Process Monitor Incident Test",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 201
+    session_uid = response.json()["session_uid"]
+
+    incidents_response = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents",
+        headers=headers,
+    )
+
+    assert incidents_response.status_code == 400
+    assert incidents_response.json()["detail"] == (
+        "Incidents are only available for website-monitor sessions"
+    )
+
+@pytest.mark.parametrize(
+    ("query", "expected_status"),
+    [
+        ("limit=0", 422),
+        ("limit=501", 422),
+        ("offset=-1", 422),
+    ],
+)
+def test_website_monitor_incidents_validate_pagination(
+    client,
+    query,
+    expected_status,
+):
+    token = register_and_login_session_user(
+        client,
+        "incident-pagination-validation@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Pagination Validation Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incidents?{query}",
+        headers=headers,
+    )
+
+    assert response.status_code == expected_status
+
+def test_website_monitor_incident_summary_with_empty_history(client):
+    token = register_and_login_session_user(
+        client,
+        "empty-incident-summary@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Empty Incident Summary",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incident-summary",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total_incidents"] == 0
+    assert data["open_incidents"] == 0
+    assert data["resolved_incidents"] == 0
+    assert data["total_failures"] == 0
+    assert data["latest_detected_at"] is None
+    assert data["latest_resolved_at"] is None
+
+def test_website_monitor_incident_summary_with_mixed_incidents(client):
+    from app.services import session_runner
+
+    token = register_and_login_session_user(
+        client,
+        "mixed-incident-summary@example.com",
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=headers,
+        json={
+            "name": "Mixed Incident Summary",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    db = session_runner.SessionLocal()
+
+    try:
+        session = (
+            db.query(AgentSession)
+            .filter(AgentSession.session_uid == session_uid)
+            .one()
+        )
+
+        base_time = datetime.now(timezone.utc)
+
+        incidents = [
+            WebsiteMonitorIncident(
+                session_id=session.id,
+                url="https://example.com",
+                status="resolved",
+                detected_at=base_time - timedelta(hours=3),
+                last_failure_at=base_time - timedelta(hours=2),
+                resolved_at=base_time - timedelta(hours=2),
+                failure_count=2,
+            ),
+            WebsiteMonitorIncident(
+                session_id=session.id,
+                url="https://example.com",
+                status="resolved",
+                detected_at=base_time - timedelta(hours=1),
+                last_failure_at=base_time - timedelta(minutes=40),
+                resolved_at=base_time - timedelta(minutes=30),
+                failure_count=3,
+            ),
+            WebsiteMonitorIncident(
+                session_id=session.id,
+                url="https://example.com",
+                status="open",
+                detected_at=base_time - timedelta(minutes=10),
+                last_failure_at=base_time,
+                resolved_at=None,
+                failure_count=4,
+            ),
+        ]
+
+        db.add_all(incidents)
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incident-summary",
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+
+    data = response.json()
+
+    assert data["total_incidents"] == 3
+    assert data["open_incidents"] == 1
+    assert data["resolved_incidents"] == 2
+    assert data["total_failures"] == 9
+    assert data["latest_detected_at"] is not None
+    assert data["latest_resolved_at"] is not None
+
+def test_other_user_cannot_access_website_monitor_incident_summary(client):
+    owner_token = register_and_login_session_user(
+        client,
+        "summary-owner@example.com",
+    )
+    other_token = register_and_login_session_user(
+        client,
+        "summary-other@example.com",
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Private Incident Summary",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incident-summary",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    assert response.status_code == 404
+
+def test_website_monitor_incident_summary_requires_authentication(client):
+    token = register_and_login_session_user(
+        client,
+        "summary-auth@example.com",
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Summary Authentication Test",
+            "agent_type": "website_monitor",
+            "task_config": {"url": "https://example.com"},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incident-summary",
+    )
+
+    assert response.status_code == 401
+
+def test_website_monitor_incident_summary_rejects_process_monitor_session(client):
+    token = register_and_login_session_user(
+        client,
+        "summary-process@example.com",
+    )
+    agent_id = register_session_test_agent(client, token)
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Process Monitor Summary Test",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}/incident-summary",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 400

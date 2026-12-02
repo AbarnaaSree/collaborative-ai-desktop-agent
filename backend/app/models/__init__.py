@@ -13,7 +13,7 @@ from app.models.process_monitor_event import ProcessMonitorEvent
 from app.models.agent_process_snapshot import AgentProcessSnapshot
 from app.models.agent_capability import AgentCapability
 from app.models.agent_capability_assignment import AgentCapabilityAssignment
-
+from app.models.website_monitor_incident import WebsiteMonitorIncident
 __all__ = [
     "User",
     "Team",
@@ -30,4 +30,5 @@ __all__ = [
     "ProcessMonitorEvent",
     "AgentCapability",
     "AgentCapabilityAssignment",
+    "WebsiteMonitorIncident",
 ]

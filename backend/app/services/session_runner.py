@@ -13,6 +13,7 @@ from app.models import (
     ProcessMonitorEvent,
     AgentProcess,
     AgentProcessSnapshot,
+    WebsiteMonitorIncident,
 )
 from app.services.website_monitor_service import check_website
 from app.services.agent_process_service import (
@@ -431,7 +432,7 @@ def execute_website_monitor_check(
     session_uid: str,
     url: str,
 ) -> bool:
-    """Perform one check and save it to the session and check history."""
+    """Perform one check and save history and incident lifecycle."""
 
     result = asyncio.run(check_website(url))
     checked_at = result["checked_at"]
@@ -463,6 +464,35 @@ def execute_website_monitor_check(
             error_message=result["error_message"],
             checked_at=checked_at,
         )
+
+        incident = (
+            db.query(WebsiteMonitorIncident)
+            .filter(
+                WebsiteMonitorIncident.session_id == session.id,
+                WebsiteMonitorIncident.status == "open",
+            )
+            .order_by(WebsiteMonitorIncident.detected_at.desc())
+            .first()
+        )
+
+        if result["is_available"]:
+            if incident is not None:
+                incident.status = "resolved"
+                incident.resolved_at = checked_at
+        else:
+            if incident is None:
+                incident = WebsiteMonitorIncident(
+                    session_id=session.id,
+                    url=result["url"],
+                    status="open",
+                    detected_at=checked_at,
+                    last_failure_at=checked_at,
+                    failure_count=1,
+                )
+                db.add(incident)
+            else:
+                incident.last_failure_at = checked_at
+                incident.failure_count += 1
 
         session.result = result
         session.last_activity_at = datetime.now(timezone.utc)

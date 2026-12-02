@@ -119,3 +119,19 @@ class ProcessMonitorEventResponse(BaseModel):
     previous_data: dict | None
     current_data: dict | None
     recorded_at: datetime
+
+class WebsiteMonitorIncidentResponse(BaseModel):
+    """Response schema for a website-monitor incident."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    session_id: int
+    url: str
+    status: str
+    detected_at: datetime
+    last_failure_at: datetime
+    resolved_at: datetime | None
+    failure_count: int
+    created_at: datetime
+    updated_at: datetime

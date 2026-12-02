@@ -11,6 +11,7 @@ from app.schemas.agent_session import (
     AgentSessionResponse,
     WebsiteMonitorCheckResponse,
     ProcessMonitorEventResponse,
+    WebsiteMonitorIncidentResponse,
 )
 from app.services.agent_session_service import (
     change_session_status,
@@ -23,6 +24,7 @@ from app.models import (
     User,
     WebsiteMonitorCheck,
     ProcessMonitorEvent,
+    WebsiteMonitorIncident,
 )
 from app.schemas.agent_session import WebsiteMonitorCheckResponse
 
@@ -136,6 +138,125 @@ def get_website_monitor_history(
         )
         .all()
     )
+
+
+@router.get(
+    "/{session_uid}/incidents",
+    response_model=list[WebsiteMonitorIncidentResponse],
+)
+def get_website_monitor_incidents(
+    session_uid: str,
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get paginated incident history for a website-monitor session."""
+
+    session = get_user_session_by_uid(
+        db=db,
+        session_uid=session_uid,
+        current_user=current_user,
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+
+    if session.agent_type != "website_monitor":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Incidents are only available for website-monitor sessions",
+        )
+
+    return (
+        db.query(WebsiteMonitorIncident)
+        .filter(
+            WebsiteMonitorIncident.session_id == session.id
+        )
+        .order_by(
+            WebsiteMonitorIncident.detected_at.desc(),
+            WebsiteMonitorIncident.id.desc(),
+        )
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+
+@router.get("/{session_uid}/incident-summary")
+def get_website_monitor_incident_summary(
+    session_uid: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Get incident summary for a website-monitor session."""
+
+    session = get_user_session_by_uid(
+        db=db,
+        session_uid=session_uid,
+        current_user=current_user,
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+
+    if session.agent_type != "website_monitor":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Incidents are only available for website-monitor sessions",
+        )
+
+    summary = (
+        db.query(
+            func.count(WebsiteMonitorIncident.id).label("total_incidents"),
+            func.sum(
+                case(
+                    (WebsiteMonitorIncident.status == "open", 1),
+                    else_=0,
+                )
+            ).label("open_incidents"),
+            func.sum(
+                case(
+                    (WebsiteMonitorIncident.status == "resolved", 1),
+                    else_=0,
+                )
+            ).label("resolved_incidents"),
+            func.sum(
+                WebsiteMonitorIncident.failure_count
+            ).label("total_failures"),
+            func.max(
+                WebsiteMonitorIncident.detected_at
+            ).label("latest_detected_at"),
+            func.max(
+                case(
+                    (
+                        WebsiteMonitorIncident.status == "resolved",
+                        WebsiteMonitorIncident.resolved_at,
+                    ),
+                    else_=None,
+                )
+            ).label("latest_resolved_at"),
+        )
+        .filter(
+            WebsiteMonitorIncident.session_id == session.id
+        )
+        .one()
+    )
+
+    return {
+        "total_incidents": summary.total_incidents or 0,
+        "open_incidents": summary.open_incidents or 0,
+        "resolved_incidents": summary.resolved_incidents or 0,
+        "total_failures": summary.total_failures or 0,
+        "latest_detected_at": summary.latest_detected_at,
+        "latest_resolved_at": summary.latest_resolved_at,
+    }
 
 
 @router.get("/{session_uid}/analytics")
