@@ -352,6 +352,75 @@ def test_execute_session_marks_failed_on_unexpected_error(monkeypatch):
         ("session-1", "Unexpected status lookup failure")
     ]
 
+def test_execute_session_marks_failed_on_unsafe_dns_resolution(monkeypatch):
+    failed_sessions = []
+    check_count = 0
+
+    class FakeSession:
+        status = "running"
+        agent_type = "website_monitor"
+        task_config = {
+            "url": "https://example.com",
+            "interval_seconds": 5,
+        }
+
+    class FakeQuery:
+        def filter(self, *args, **kwargs):
+            return self
+
+        def first(self):
+            return FakeSession()
+
+    class FakeDB:
+        def query(self, *args, **kwargs):
+            return FakeQuery()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+
+    monkeypatch.setattr(
+        session_runner,
+        "get_session_status",
+        lambda session_uid: "running",
+    )
+
+    def fake_check(session_uid, url):
+        nonlocal check_count
+        check_count += 1
+        raise ValueError(
+            "Website hostname resolves to a private or non-public IP"
+        )
+
+    monkeypatch.setattr(
+        session_runner,
+        "execute_website_monitor_check",
+        fake_check,
+    )
+
+    monkeypatch.setattr(
+        session_runner,
+        "mark_session_failed",
+        lambda session_uid, message: failed_sessions.append(
+            (session_uid, message)
+        ),
+    )
+
+    session_runner.execute_session("session-1", Event())
+
+    assert check_count == 1
+    assert failed_sessions == [
+        (
+            "session-1",
+            "Website hostname resolves to a private or non-public IP",
+        )
+    ]
+
 
 def test_execute_session_continues_after_unavailable_website(monkeypatch):
     stop_event = Event()

@@ -46,8 +46,8 @@ def validate_website_url(url: str) -> str:
     return normalized_url
 
 
-async def _ensure_public_host(hostname: str, port: int) -> None:
-    """Resolve the hostname and reject non-public IP addresses."""
+async def _ensure_public_host(hostname: str, port: int) -> list[str]:
+    """Resolve the hostname and return only validated public IP addresses."""
 
     loop = asyncio.get_running_loop()
 
@@ -65,6 +65,8 @@ async def _ensure_public_host(hostname: str, port: int) -> None:
     if not results:
         raise ValueError("Website hostname has no IP addresses")
 
+    validated_ips = []
+
     for result in results:
         resolved_ip = ipaddress.ip_address(result[4][0])
 
@@ -73,16 +75,25 @@ async def _ensure_public_host(hostname: str, port: int) -> None:
                 "Website hostname resolves to a private or non-public IP"
             )
 
+        ip_string = str(resolved_ip)
+
+        if ip_string not in validated_ips:
+            validated_ips.append(ip_string)
+
+    return validated_ips
+
+
 
 async def check_website(
     url: str,
     timeout_seconds: float = 10.0,
 ) -> dict:
-    """Check website availability and measure response time."""
+    """Check website availability using DNS-validated IP addresses."""
 
     normalized_url = validate_website_url(url)
     parsed_url = urlparse(normalized_url)
 
+    hostname = parsed_url.hostname
     port = parsed_url.port or (
         443 if parsed_url.scheme == "https" else 80
     )
@@ -90,32 +101,81 @@ async def check_website(
     started = perf_counter()
 
     try:
-        # DNS resolution is inside try so temporary DNS failures
-        # are recorded as unavailable checks.
-        await _ensure_public_host(parsed_url.hostname, port)
+        # Resolve and validate all public IP addresses.
+        validated_ips = await _ensure_public_host(hostname, port)
+
+        original_url = httpx.URL(normalized_url)
+        host_header = original_url.netloc.decode("ascii")
+
+        # Detect whether the original hostname is an IP literal.
+        try:
+            ipaddress.ip_address(hostname)
+            is_ip_literal = True
+        except ValueError:
+            is_ip_literal = False
+
+        extensions = {}
+        if parsed_url.scheme == "https" and not is_ip_literal:
+            extensions["sni_hostname"] = hostname
+
+        last_error = None
+        response = None
+        request_deadline = perf_counter() + timeout_seconds
 
         async with httpx.AsyncClient(
             timeout=timeout_seconds,
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            response = await client.get(normalized_url)
 
-        response_time_ms = round(
-            (perf_counter() - started) * 1000,
-            2,
-        )
+            for validated_ip in validated_ips:
+                remaining = request_deadline - perf_counter()
+
+                if remaining <= 0:
+                    break
+
+                pinned_url = original_url.copy_with(
+                    host=validated_ip
+                )
+
+                try:
+                    async with asyncio.timeout(remaining):
+                        response = await client.get(
+                            pinned_url,
+                            headers={"Host": host_header},
+                            extensions=extensions,
+                            timeout=remaining,
+                        )
+                    break
+
+                except (
+                    httpx.ConnectError,
+                    httpx.TimeoutException,
+                    TimeoutError,
+                ) as error:
+                    last_error = error
+
+        if response is None:
+            if last_error is not None:
+                raise last_error
+
+            raise httpx.ConnectError(
+                "No validated website IP address could be reached"
+            )
 
         return {
             "url": normalized_url,
             "is_available": response.status_code < 400,
             "status_code": response.status_code,
-            "response_time_ms": response_time_ms,
+            "response_time_ms": round(
+                (perf_counter() - started) * 1000,
+                2,
+            ),
             "error_message": None,
             "checked_at": datetime.now(timezone.utc),
         }
 
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, TimeoutError):
         return {
             "url": normalized_url,
             "is_available": False,
