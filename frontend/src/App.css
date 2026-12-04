@@ -1203,3 +1203,703 @@ tbody tr:hover {
   border-color: #4f46e5;
   color: #ffffff;
 }
+
+/* Website Monitor toolbar */
+.website-monitor-toolbar {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+.website-monitor-toolbar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  width: 100%;
+}
+
+.website-monitor-toolbar-top h2 {
+  margin: 5px 0 8px;
+  font-size: 24px;
+  font-weight: 650;
+}
+
+.website-monitor-toolbar-top .subtitle {
+  margin: 0;
+}
+
+.website-monitor-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.website-monitor-controls select {
+  min-width: 250px;
+  max-width: 340px;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 14px;
+}
+
+.website-monitor-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.website-monitor-actions button,
+.website-monitor-toolbar-top button {
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 8px;
+}
+
+.website-monitor-actions .text-button {
+  border: 1px solid #e5e5e5;
+  background: #fff;
+  color: #444;
+}
+
+.website-monitor-actions .text-button:hover:not(:disabled) {
+  background: #f5f5f5;
+}
+
+.website-monitor-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 760px) {
+  .website-monitor-toolbar {
+    padding: 18px;
+  }
+
+  .website-monitor-toolbar-top {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .website-monitor-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .website-monitor-controls select {
+    width: 100%;
+    max-width: none;
+  }
+
+  .website-monitor-actions {
+    justify-content: flex-start;
+  }
+}
+
+/* Website Monitor - Session details */
+.monitor-session-details {
+  margin-top: 20px;
+  padding: 22px;
+  border: 1px solid #e9e9e9;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.monitor-session-details > .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.monitor-session-details > .panel-header h2 {
+  margin: 5px 0 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+/* Session status badge */
+.monitor-session-details .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 13px;
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: capitalize;
+  white-space: nowrap;
+  background: #f3f4f6;
+  color: #555;
+}
+
+.monitor-session-details .status-badge.running {
+  background: #e9f8ef;
+  color: #18864b;
+}
+
+.monitor-session-details .status-badge.paused {
+  background: #fff5df;
+  color: #a66a08;
+}
+
+.monitor-session-details .status-badge.stopped {
+  background: #f1f2f4;
+  color: #626b76;
+}
+
+.monitor-session-details .status-badge.failed {
+  background: #fdecec;
+  color: #c43b3b;
+}
+
+/* Four information cards */
+.monitor-session-details .metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 0;
+}
+
+.monitor-session-details .metric-card {
+  min-width: 0;
+  min-height: 190px;
+  padding: 20px;
+  border: 1px solid #e9e9e9;
+  border-radius: 11px;
+  background: #fff;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.monitor-session-details .metric-card > p {
+  margin: 14px 0 8px;
+  color: #777;
+  font-size: 13px;
+}
+
+.monitor-session-details .metric-card .metric-value {
+  width: 100%;
+  color: #171717;
+  font-size: clamp(18px, 1.5vw, 24px);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.monitor-session-details .metric-card .metric-change {
+  margin-top: auto;
+  padding-top: 12px;
+  color: #999;
+  font-size: 12px;
+}
+
+.monitor-session-details .metric-card .metric-icon {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+}
+
+/* Additional session information */
+.monitor-session-details .monitor-session-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 20px;
+  padding: 18px;
+  border: 1px solid #ededed;
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.monitor-session-details .monitor-session-meta p {
+  margin: 0;
+  color: #666;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.monitor-session-details .monitor-session-meta strong {
+  color: #292929;
+}
+
+/* Responsive details layout */
+@media (max-width: 1050px) {
+  .monitor-session-details .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .monitor-session-details .monitor-session-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .monitor-session-details {
+    padding: 16px;
+  }
+
+  .monitor-session-details .metric-grid,
+  .monitor-session-details .monitor-session-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .monitor-session-details > .panel-header {
+    align-items: flex-start;
+  }
+}
+
+/* Keep website monitor dates on one line */
+.monitor-session-details .metric-card:nth-child(3) .metric-value,
+.monitor-session-details .metric-card:nth-child(4) .metric-value {
+  font-size: clamp(15px, 1.2vw, 19px);
+  white-space: nowrap;
+  letter-spacing: -0.4px;
+  overflow-wrap: normal;
+}
+
+@media (max-width: 600px) {
+  .monitor-session-details .metric-card:nth-child(3) .metric-value,
+  .monitor-session-details .metric-card:nth-child(4) .metric-value {
+    font-size: 16px;
+  }
+}
+
+/* Website Reliability Analytics */
+.website-analytics-panel {
+  margin-top: 22px;
+  padding: 26px;
+  border: 1px solid #e9e9e9;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.website-analytics-panel > .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 24px;
+}
+
+.website-analytics-panel > .panel-header h2 {
+  margin: 6px 0;
+  font-size: 22px;
+  font-weight: 650;
+  color: #171717;
+}
+
+.website-analytics-panel > .panel-header .subtitle {
+  margin: 0;
+  color: #858585;
+}
+
+.website-analytics-panel > .panel-header select {
+  min-width: 170px;
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  background: #fff;
+  color: #333;
+}
+
+.website-analytics-panel > .metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0 0 18px;
+}
+
+.website-analytics-panel .metric-card {
+  min-width: 0;
+  min-height: 155px;
+  padding: 19px;
+  border: 1px solid #eaeaea;
+  border-radius: 11px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.website-analytics-panel .metric-card > p {
+  margin: 12px 0 8px;
+  color: #777;
+  font-size: 13px;
+}
+
+.website-analytics-panel .metric-card .metric-value {
+  color: #171717;
+  font-size: clamp(21px, 1.8vw, 27px);
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.website-analytics-panel .metric-card .metric-change {
+  margin-top: 10px;
+  color: #888;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.website-analytics-panel > .metric-grid:nth-of-type(2) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 50%;
+}
+
+.website-analytics-panel > .subtitle {
+  margin-top: 16px;
+  line-height: 1.6;
+}
+
+@media (max-width: 1000px) {
+  .website-analytics-panel > .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .website-analytics-panel > .metric-grid:nth-of-type(2) {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .website-analytics-panel {
+    padding: 17px;
+  }
+
+  .website-analytics-panel > .panel-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .website-analytics-panel > .panel-header select {
+    width: 100%;
+  }
+
+  .website-analytics-panel > .metric-grid,
+  .website-analytics-panel > .metric-grid:nth-of-type(2) {
+    grid-template-columns: 1fr;
+    max-width: 100%;
+  }
+}
+
+/* Fix Website Reliability analytics card layout */
+.website-analytics-panel .metric-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  gap: 18px;
+}
+
+.website-analytics-panel .metric-grid:nth-of-type(2) {
+  max-width: 100% !important;
+}
+
+.website-analytics-panel .metric-card {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media (max-width: 850px) {
+  .website-analytics-panel .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 550px) {
+  .website-analytics-panel .metric-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* Website Incident Management */
+.website-incidents-panel {
+  margin-top: 22px;
+  padding: 26px;
+  border: 1px solid #e9e9e9;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.website-incidents-panel > .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+
+.website-incidents-panel h2 {
+  margin: 6px 0;
+  font-size: 22px;
+  font-weight: 650;
+}
+
+.website-incidents-panel h3 {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.website-incidents-panel .metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.website-incidents-panel .metric-card {
+  min-width: 0;
+  min-height: 145px;
+  padding: 19px;
+  border: 1px solid #eaeaea;
+  border-radius: 11px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.website-incidents-panel .metric-card .metric-value {
+  font-size: 26px;
+  font-weight: 650;
+}
+
+.website-incidents-panel .monitor-session-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 18px 0 28px;
+  padding: 18px;
+  border: 1px solid #ededed;
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.website-incidents-panel .monitor-session-meta p {
+  margin: 0;
+  color: #666;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.website-incidents-panel .panel-header select {
+  min-width: 160px;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.website-incidents-panel .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #ededed;
+  border-radius: 10px;
+}
+
+.website-incidents-panel table {
+  width: 100%;
+  min-width: 850px;
+  border-collapse: collapse;
+}
+
+.website-incidents-panel th {
+  padding: 15px 16px;
+  background: #f8f8f8;
+  color: #666;
+  font-size: 11px;
+  font-weight: 650;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.website-incidents-panel td {
+  padding: 16px;
+  border-top: 1px solid #eeeeee;
+  color: #444;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.website-incidents-panel tbody tr:hover {
+  background: #fafafa;
+}
+
+.website-incidents-panel .status-badge.open {
+  background: #fff0ed;
+  color: #c44935;
+}
+
+.website-incidents-panel .status-badge.resolved {
+  background: #e9f8ef;
+  color: #18864b;
+}
+
+@media (max-width: 950px) {
+  .website-incidents-panel .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .website-incidents-panel {
+    padding: 17px;
+  }
+
+  .website-incidents-panel .metric-grid,
+  .website-incidents-panel .monitor-session-meta {
+    grid-template-columns: 1fr;
+  }
+
+  .website-incidents-panel > .panel-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+/* Incident History layout */
+.website-incidents-panel > .panel-header {
+  margin-top: 30px;
+  padding-top: 22px;
+  border-top: 1px solid #eeeeee;
+}
+
+.website-incidents-panel > .panel-header h3 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 650;
+  color: #171717;
+}
+
+.website-incidents-panel > .panel-header select {
+  min-width: 190px;
+  height: 42px;
+  padding: 0 34px 0 13px;
+  border: 1px solid #dedede;
+  border-radius: 8px;
+  background-color: #fff;
+  color: #333;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.website-incidents-panel > .panel-header select:focus {
+  outline: none;
+  border-color: #888;
+}
+
+.website-incidents-panel .table-wrap {
+  margin-top: 16px;
+  overflow-x: auto;
+  border: 1px solid #eaeaea;
+  border-radius: 10px;
+}
+
+.website-incidents-panel .table-wrap table {
+  min-width: 900px;
+  width: 100%;
+}
+
+.website-incidents-panel .table-wrap th {
+  padding: 15px 18px;
+  background: #f7f7f7;
+  color: #666;
+  font-size: 11px;
+  letter-spacing: 0.55px;
+}
+
+.website-incidents-panel .table-wrap td {
+  padding: 16px 18px;
+  font-size: 13px;
+  vertical-align: middle;
+}
+
+.website-incidents-panel .table-wrap tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.website-incidents-panel .table-wrap tbody tr:hover {
+  background: #fafafa;
+}
+
+.website-incidents-panel > .panel-header + .subtitle {
+  margin-top: 18px;
+  padding: 22px;
+  border: 1px dashed #dedede;
+  border-radius: 9px;
+  color: #858585;
+  text-align: center;
+}
+
+/* Incident history - fit all columns on desktop */
+.website-incidents-panel .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.website-incidents-panel .table-wrap table {
+  width: 100%;
+  min-width: 0 !important;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.website-incidents-panel .table-wrap th,
+.website-incidents-panel .table-wrap td {
+  padding: 14px 10px;
+  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.website-incidents-panel .table-wrap th:nth-child(1),
+.website-incidents-panel .table-wrap td:nth-child(1) {
+  width: 19%;
+}
+
+.website-incidents-panel .table-wrap th:nth-child(2),
+.website-incidents-panel .table-wrap td:nth-child(2) {
+  width: 11%;
+}
+
+.website-incidents-panel .table-wrap th:nth-child(3),
+.website-incidents-panel .table-wrap td:nth-child(3) {
+  width: 12%;
+}
+
+.website-incidents-panel .table-wrap th:nth-child(4),
+.website-incidents-panel .table-wrap td:nth-child(4),
+.website-incidents-panel .table-wrap th:nth-child(5),
+.website-incidents-panel .table-wrap td:nth-child(5),
+.website-incidents-panel .table-wrap th:nth-child(6),
+.website-incidents-panel .table-wrap td:nth-child(6) {
+  width: 19.33%;
+}
+
+@media (max-width: 700px) {
+  .website-incidents-panel .table-wrap table {
+    min-width: 850px !important;
+  }
+}

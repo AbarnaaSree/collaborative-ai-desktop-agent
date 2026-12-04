@@ -1565,15 +1565,47 @@ function App() {
 
           {activeNav === 'Website Monitor' && (
             <section className="panel">
-              <div className="panel-header">
-                <div>
-                  <p className="eyebrow">WEBSITE MONITOR</p>
-                  <h2>Monitoring history</h2>
-                  {monitorActionError && (
-                    <div className="login-error">{monitorActionError}</div>
-                  )}
+              <div className="website-monitor-toolbar">
+                <div className="website-monitor-toolbar-top">
+                  <div>
+                    <p className="eyebrow">WEBSITE MONITOR</p>
+                    <h2>Monitoring history</h2>
+                    <p className="subtitle">
+                      Manage your monitoring sessions and review website availability.
+                    </p>
+                  </div>
 
-                  <div className="page-heading-actions">
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => {
+                      setMonitorFormOpen((current) => !current)
+                      setCreateMonitorError('')
+                    }}
+                  >
+                    + Create Monitor
+                  </button>
+                </div>
+
+                {monitorActionError && (
+                  <div className="login-error">{monitorActionError}</div>
+                )}
+
+                <div className="website-monitor-controls">
+                  <select
+                    aria-label="Select website monitoring session"
+                    value={selectedMonitorUid}
+                    onChange={(event) => setSelectedMonitorUid(event.target.value)}
+                  >
+                    <option value="">Select a monitoring session</option>
+                    {monitorSessions.map((session) => (
+                      <option key={session.session_uid} value={session.session_uid}>
+                        {session.name} — {session.status}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="website-monitor-actions">
                     <button
                       className="primary-button"
                       type="button"
@@ -1592,7 +1624,7 @@ function App() {
                             (session) => session.session_uid === selectedMonitorUid,
                           )?.status === 'failed'
                           ? 'Restart Monitor'
-                          : 'Start Monitor'}
+                          : 'Start'}
                     </button>
 
                     <button
@@ -1607,7 +1639,7 @@ function App() {
                         )?.status !== 'running'
                       }
                     >
-                      Pause Monitor
+                      Pause
                     </button>
 
                     <button
@@ -1622,7 +1654,7 @@ function App() {
                         )?.status !== 'paused'
                       }
                     >
-                      Resume Monitor
+                      Resume
                     </button>
 
                     <button
@@ -1637,48 +1669,19 @@ function App() {
                         )?.status !== 'running'
                       }
                     >
-                      Stop Monitor
+                      Stop
                     </button>
+
                     <button
                       className="text-button"
                       type="button"
                       onClick={handleExportMonitorCsv}
-                      disabled={
-                        !selectedMonitorUid ||
-                        monitorHistory.length === 0
-                      }
+                      disabled={!selectedMonitorUid || monitorHistory.length === 0}
                     >
                       Export CSV
                     </button>
                   </div>
                 </div>
-                <button
-                  className="primary-button"
-                  type="button"
-                  onClick={() => {
-                    setMonitorFormOpen((current) => !current)
-                    setCreateMonitorError('')
-                  }}
-                >
-                  + Create Monitor
-                </button>
-                <select
-                  aria-label="Select website monitoring session"
-                  value={selectedMonitorUid}
-                  onChange={(event) =>
-                    setSelectedMonitorUid(event.target.value)
-                  }
-                >
-                  <option value="">Select a monitoring session</option>
-                  {monitorSessions.map((session) => (
-                    <option
-                      key={session.session_uid}
-                      value={session.session_uid}
-                    >
-                      {session.name} — {session.status}
-                    </option>
-                  ))}
-                </select>
               </div>
               {monitorFormOpen && (
                 <form
@@ -1775,7 +1778,7 @@ function App() {
                   </p>
                 )}
               {selectedMonitorSession && (
-                <div className="panel monitor-session-details">
+                <div className="panel website-incidents-panel">
                   <div className="panel-header">
                     <div>
                       <p className="eyebrow">WEBSITE MONITOR DETAILS</p>
@@ -1873,7 +1876,7 @@ function App() {
                 </div>
               )}
               {selectedMonitorUid && (
-                <div className="panel monitor-session-details">
+                <div className="panel website-analytics-panel">
                   <div className="panel-header">
                     <div>
                       <p className="eyebrow">PERFORMANCE ANALYTICS</p>
@@ -1950,7 +1953,6 @@ function App() {
                           color="orange"
                         />
                       </div>
-
                       <div className="metric-grid">
                         <MetricCard
                           title="Minimum Response"
