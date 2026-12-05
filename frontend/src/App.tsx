@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import './App.css'
 import Login from './Login'
 import { apiRequest, apiPostRequest } from './api'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import {
   LineChart,
   Line,
@@ -299,6 +301,10 @@ function formatTime(value: string): string {
     minute: '2-digit',
   })
 }
+interface AIChatMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
 
 function App() {
   const [activeNav, setActiveNav] = useState('Overview')
@@ -377,6 +383,10 @@ function App() {
   const [dashboardError, setDashboardError] = useState('')
 
   const [refreshKey, setRefreshKey] = useState(0)
+  const [aiMessages, setAiMessages] = useState<AIChatMessage[]>([])
+  const [aiInput, setAiInput] = useState('')
+  const [aiLoading, setAiLoading] = useState(false)
+  const [aiError, setAiError] = useState('')
 
   const [token, setToken] = useState(
     () => sessionStorage.getItem('access_token') || '',
@@ -393,6 +403,39 @@ function App() {
     setAgents([])
     setSelectedAgentId(null)
     setDashboard(null)
+  }
+  async function handleSendAIMessage() {
+    const message = aiInput.trim()
+
+    if (!message || !token || aiLoading) return
+
+    setAiInput('')
+    setAiError('')
+    setAiMessages((current) => [
+      ...current,
+      { role: 'user', content: message },
+    ])
+    setAiLoading(true)
+
+    try {
+      const response = await apiPostRequest<{
+        reply: string
+        model: string
+      }>('/ai/chat', token, { message })
+
+      setAiMessages((current) => [
+        ...current,
+        { role: 'assistant', content: response.reply },
+      ])
+    } catch (error) {
+      setAiError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to get an AI response.',
+      )
+    } finally {
+      setAiLoading(false)
+    }
   }
 
   async function handleCreateMonitor() {
@@ -1434,6 +1477,7 @@ function App() {
             ['Website Monitor', '◎'],
             ['Process Monitor', '▤'],
             ['Reports', '▥'],
+            ['AI Assistant', '✦'],
           ].map(([label, icon]) => (
             <button
               key={label}
@@ -1496,11 +1540,13 @@ function App() {
               <p className="eyebrow">MONITORING CENTER</p>
               <h1>{activeNav}</h1>
               <p className="subtitle">
-                {activeNav === 'Website Monitor'
-                  ? 'View website monitoring sessions and their check history.'
-                  : activeNav === 'Process Monitor'
-                    ? 'Track process activity, resource changes, and process events from your desktop agent.'
-                    : activeNav === 'Activity Logs'
+                {activeNav === 'AI Assistant'
+                  ? 'Ask questions and get assistance powered by AI.'
+                  : activeNav === 'Website Monitor'
+                    ? 'View website monitoring sessions and their check history.'
+                    : activeNav === 'Process Monitor'
+                      ? 'Track process activity, resource changes, and process events from your desktop agent.'
+                      : activeNav === 'Activity Logs'
                     ? 'Review event history from your connected desktop agent.'
                     : activeNav === 'Processes'
                       ? 'View and manage processes running on your desktop agent.'
@@ -1513,7 +1559,9 @@ function App() {
             </div>
 
             <div className="page-heading-actions">
-              {agents.length > 0 && (
+              {activeNav !== 'AI Assistant' && (
+                <>
+                  {agents.length > 0 && (
                 <select
                   aria-label="Select desktop agent"
                   value={selectedAgentId ?? ''}
@@ -1560,6 +1608,8 @@ function App() {
                             ? 'Refresh reports'
                             : 'Refresh overview'}
               </button>
+              </>
+            )}
             </div>
           </section>
 
@@ -1751,7 +1801,7 @@ function App() {
                       Cancel
                     </button>
                   </div>
-                </form>
+                  </form>
               )}
               {loadingMonitor && (
                 <p className="subtitle">Loading monitoring history...</p>
@@ -2669,7 +2719,83 @@ function App() {
             </div>
           </section>
         )}
-        {activeNav !== 'Website Monitor' && activeNav !== 'Activity Logs' && (
+        {activeNav === 'AI Assistant' && (
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>AI Assistant</h2>
+                  <p>Ask questions and get assistance powered by OpenRouter AI.</p>
+                </div>
+              </div>
+
+              <div>
+                {aiMessages.length === 0 && (
+                  <p className="subtitle">
+                    Hello! I'm your AI assistant. How can I help you today?
+                  </p>
+                )}
+
+                {aiMessages.map((message, index) => (
+                  <div
+                    key={index}
+                    className="activity-item"
+                    style={{ marginBottom: '12px' }}
+                  >
+                    <div className="activity-item-content">
+                      <strong>
+                        {message.role === 'user' ? 'You' : 'AI Assistant'}
+                      </strong>
+                      <div>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {message.content}
+                        </ReactMarkdown>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                {aiLoading && (
+                  <p className="subtitle">AI is thinking...</p>
+                )}
+
+                {aiError && (
+                  <div className="login-error">{aiError}</div>
+                )}
+              </div>
+
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  handleSendAIMessage()
+                }}
+                style={{
+                  display: 'flex',
+                  gap: '10px',
+                  marginTop: '20px',
+                }}
+              >
+                <input
+                  className="search-input"
+                  type="text"
+                  value={aiInput}
+                  onChange={(event) => setAiInput(event.target.value)}
+                  placeholder="Ask me anything..."
+                  disabled={aiLoading}
+                />
+
+                <button
+                  className="primary-button"
+                  type="submit"
+                  disabled={!aiInput.trim() || aiLoading}
+                >
+                  {aiLoading ? 'Sending...' : 'Send'}
+                </button>
+              </form>
+            </section>
+          )}
+        {activeNav !== 'Website Monitor' &&
+          activeNav !== 'Activity Logs' &&
+          activeNav !== 'AI Assistant' && (
           <>
           {dashboardError && (
             <div className="login-error">
