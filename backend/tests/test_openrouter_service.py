@@ -166,3 +166,17 @@ async def test_generate_ai_reply_omits_http_referer_when_not_configured(monkeypa
     reply = await openrouter_service.generate_ai_reply("Hello")
 
     assert reply == "Hello from AI"
+
+
+def test_ai_system_prompt_explains_metric_freshness():
+    """Ensure all metric freshness states are clearly explained."""
+
+    prompt = openrouter_service.AI_SYSTEM_PROMPT
+
+    assert '"latest_available"' in prompt
+    assert '"historical"' in prompt
+    assert '"unavailable"' in prompt
+
+    assert "historical readings" in prompt
+    assert "current or live values" in prompt
+    assert "cannot currently be provided" in prompt
