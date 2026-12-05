@@ -109,6 +109,7 @@ def test_context_includes_agent_metrics_and_activity(db_session):
     assert agent_data["latest_metrics"]["cpu_usage_percent"] == 45.5
     assert agent_data["latest_metrics"]["memory_usage_percent"] == 62.0
     assert agent_data["latest_metrics"]["disk_usage_percent"] == 70.0
+    assert agent_data["metrics_freshness"] == "latest_available"
 
     assert len(agent_data["recent_activity"]) == 1
     assert (
@@ -248,3 +249,41 @@ def test_context_includes_team_shared_agents(db_session):
     # The shared agent does not make the owner's session visible.
     assert context["sessions"] == []
     assert context["open_website_incidents"] == []
+
+def test_offline_agent_metrics_are_marked_historical(db_session):
+    user = create_user(db_session, "offline@example.com")
+    agent = create_agent(
+        db_session,
+        user,
+        "Offline Desktop",
+        status="offline",
+    )
+
+    metric = AgentMetric(
+        agent_id=agent.id,
+        cpu_usage=68.7,
+        memory_usage=84.1,
+        memory_total=16000,
+        memory_available=2500,
+        disk_usage=97.2,
+        disk_total=500000,
+        disk_free=14000,
+        uptime_seconds=3600,
+    )
+
+    db_session.add(metric)
+    db_session.commit()
+
+    context = build_user_ai_context(db_session, user)
+
+    assert context["agents"][0]["metrics_freshness"] == "historical"
+
+
+def test_agent_without_metrics_is_marked_unavailable(db_session):
+    user = create_user(db_session, "no-metrics@example.com")
+    create_agent(db_session, user, "New Desktop")
+
+    context = build_user_ai_context(db_session, user)
+
+    assert context["agents"][0]["latest_metrics"] is None
+    assert context["agents"][0]["metrics_freshness"] == "unavailable"

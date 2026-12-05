@@ -59,6 +59,13 @@ def build_user_ai_context(db: Session, current_user: User) -> dict:
                     if latest_metric
                     else None
                 ),
+                "metrics_freshness": (
+                    "latest_available"
+                    if latest_metric and agent.status == "online"
+                    else "historical"
+                    if latest_metric
+                    else "unavailable"
+                ),
                 "recent_activity": [
                     {
                         "event_type": activity.event_type,
