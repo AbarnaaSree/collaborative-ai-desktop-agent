@@ -86,8 +86,16 @@ def test_ai_chat_returns_mocked_reply(client, monkeypatch):
 
     from app.api import ai_chat
 
-    async def mock_generate_ai_reply(message: str) -> str:
+    async def mock_generate_ai_reply(
+        message: str,
+        user_context: dict,
+    ) -> str:
         assert message == "Hello AI"
+        assert "agents" in user_context
+        assert "sessions" in user_context
+        assert "open_website_incidents" in user_context
+        assert user_context["summary"]["total_visible_agents"] == 0
+
         return "Hello! How can I help you?"
 
     monkeypatch.setattr(
@@ -132,7 +140,10 @@ def test_ai_chat_returns_503_when_api_key_missing(client, monkeypatch):
 
     from app.api import ai_chat
 
-    async def mock_generate_ai_reply(message: str) -> str:
+    async def mock_generate_ai_reply(
+        message: str,
+        user_context: dict,
+    ) -> str:
         raise ValueError("OpenRouter API key is not configured")
 
     monkeypatch.setattr(
@@ -159,7 +170,10 @@ def test_ai_chat_returns_502_when_provider_fails(client, monkeypatch):
 
     from app.api import ai_chat
 
-    async def mock_generate_ai_reply(message: str) -> str:
+    async def mock_generate_ai_reply(
+        message: str,
+        user_context: dict,
+    ) -> str:
         raise httpx.ConnectError("Provider unavailable")
 
     monkeypatch.setattr(
