@@ -19,6 +19,7 @@ class Settings(BaseSettings):
 
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
     OPENROUTER_MODEL: str = "openrouter/free"
+    OPENROUTER_HTTP_REFERER: str = ""
 
     AGENT_HEARTBEAT_INTERVAL_SECONDS: int = 30
     AGENT_HEARTBEAT_TIMEOUT_SECONDS: int = 90

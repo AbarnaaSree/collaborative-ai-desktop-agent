@@ -17,9 +17,11 @@ async def generate_ai_reply(message: str) -> str:
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "http://localhost:8000",
         "X-Title": settings.APP_NAME,
     }
+
+    if settings.OPENROUTER_HTTP_REFERER:
+        headers["HTTP-Referer"] = settings.OPENROUTER_HTTP_REFERER
 
     payload = {
         "model": settings.OPENROUTER_MODEL,

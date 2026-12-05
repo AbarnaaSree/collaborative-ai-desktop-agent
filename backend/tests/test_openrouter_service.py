@@ -100,3 +100,69 @@ async def test_generate_ai_reply_rejects_invalid_response(
 
     with pytest.raises(ValueError):
         await openrouter_service.generate_ai_reply("Hello")
+
+
+@pytest.mark.asyncio
+async def test_generate_ai_reply_includes_configured_http_referer(monkeypatch):
+    """Include the configured HTTP Referer in the OpenRouter request."""
+
+    monkeypatch.setattr(
+        settings.OPENROUTER_API_KEY,
+        "get_secret_value",
+        lambda: "test-api-key",
+    )
+    monkeypatch.setattr(
+        settings,
+        "OPENROUTER_HTTP_REFERER",
+        "https://example.com",
+    )
+
+    async def mock_post(self, url, headers, json):
+        assert headers["HTTP-Referer"] == "https://example.com"
+
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "Hello from AI"}}
+                ]
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    reply = await openrouter_service.generate_ai_reply("Hello")
+
+    assert reply == "Hello from AI"
+
+
+@pytest.mark.asyncio
+async def test_generate_ai_reply_omits_http_referer_when_not_configured(monkeypatch):
+    """Do not send a hardcoded Referer when none is configured."""
+
+    monkeypatch.setattr(
+        settings.OPENROUTER_API_KEY,
+        "get_secret_value",
+        lambda: "test-api-key",
+    )
+    monkeypatch.setattr(settings, "OPENROUTER_HTTP_REFERER", "")
+
+    async def mock_post(self, url, headers, json):
+        assert "HTTP-Referer" not in headers
+
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": "Hello from AI"}}
+                ]
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    reply = await openrouter_service.generate_ai_reply("Hello")
+
+    assert reply == "Hello from AI"
