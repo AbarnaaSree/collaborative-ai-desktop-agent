@@ -287,3 +287,60 @@ def test_agent_without_metrics_is_marked_unavailable(db_session):
 
     assert context["agents"][0]["latest_metrics"] is None
     assert context["agents"][0]["metrics_freshness"] == "unavailable"
+
+
+def test_multiple_agents_have_independent_metrics_freshness(db_session):
+    """Track freshness independently for each visible agent."""
+
+    user = create_user(db_session, "multiple-agents@example.com")
+
+    online_agent = create_agent(
+        db_session, user, "Online Desktop", status="online"
+    )
+    offline_agent = create_agent(
+        db_session, user, "Offline Desktop", status="offline"
+    )
+    new_agent = create_agent(
+        db_session, user, "New Desktop", status="online"
+    )
+
+    db_session.add_all([
+        AgentMetric(
+            agent_id=online_agent.id,
+            cpu_usage=45.0,
+            memory_usage=60.0,
+            memory_total=16000,
+            memory_available=6400,
+            disk_usage=70.0,
+            disk_total=500000,
+            disk_free=150000,
+            uptime_seconds=3600,
+        ),
+        AgentMetric(
+            agent_id=offline_agent.id,
+            cpu_usage=80.0,
+            memory_usage=85.0,
+            memory_total=16000,
+            memory_available=2400,
+            disk_usage=90.0,
+            disk_total=500000,
+            disk_free=50000,
+            uptime_seconds=7200,
+        ),
+    ])
+    db_session.commit()
+
+    context = build_user_ai_context(db_session, user)
+
+    freshness_by_name = {
+        agent["name"]: agent["metrics_freshness"]
+        for agent in context["agents"]
+    }
+
+    assert freshness_by_name == {
+        "Online Desktop": "latest_available",
+        "Offline Desktop": "historical",
+        "New Desktop": "unavailable",
+    }
+
+    assert context["summary"]["total_visible_agents"] == 3
