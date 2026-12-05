@@ -408,6 +408,70 @@ def test_agent_heartbeat_without_token_api(client):
 
     assert response.status_code == 401
 
+def test_agent_heartbeat_creates_online_event_despite_existing_activity(client):
+    """Ensure unrelated activity does not prevent the initial online event."""
+
+    user_token, _ = register_and_login(
+        client,
+        "heartbeat-existing-activity@example.com",
+    )
+
+    registration = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "name": "Heartbeat Existing Activity Agent",
+            "hostname": "HEARTBEAT-TEST-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+        },
+    )
+
+    assert registration.status_code == 201
+
+    registration_data = registration.json()
+    agent_id = registration_data["id"]
+    agent_token = registration_data["agent_token"]
+
+    agent_headers = {
+        "Authorization": f"Bearer {agent_token}"
+    }
+
+    # Create an unrelated activity before the first heartbeat.
+    metrics_response = client.post(
+        "/api/v1/agents/metrics",
+        headers=agent_headers,
+        json=sample_metric_payload(),
+    )
+
+    assert metrics_response.status_code == 201
+
+    # Send the first heartbeat.
+    heartbeat_response = client.post(
+        "/api/v1/agents/heartbeat",
+        headers=agent_headers,
+    )
+
+    assert heartbeat_response.status_code == 200
+
+    # Verify both the unrelated activity and online event exist.
+    activity_response = client.get(
+        f"/api/v1/dashboard/activity/{agent_id}?limit=20",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+
+    assert activity_response.status_code == 200
+
+    activities = activity_response.json()
+    event_types = [
+        activity["event_type"]
+        for activity in activities
+    ]
+
+    assert "metrics_update" in event_types
+    assert "agent_online" in event_types
+
+    assert event_types.count("agent_online") == 1
 
 def test_agent_heartbeat_with_invalid_token_api(client):
     """Reject heartbeat requests with an invalid agent token."""

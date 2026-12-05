@@ -235,7 +235,11 @@ def heartbeat(
         db=db,
         agent=current_agent,
     )
-    if not get_recent_activity(db=db, agent_id=agent.id, limit=1):
+    if not get_latest_activity_by_type(
+        db=db,
+        agent_id=agent.id,
+        event_type="agent_online",
+    ):
         create_activity_log(
             db=db,
             agent_id=agent.id,
