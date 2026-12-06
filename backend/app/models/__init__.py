@@ -14,6 +14,7 @@ from app.models.agent_process_snapshot import AgentProcessSnapshot
 from app.models.agent_capability import AgentCapability
 from app.models.agent_capability_assignment import AgentCapabilityAssignment
 from app.models.website_monitor_incident import WebsiteMonitorIncident
+from app.models.agent_share import AgentShare
 __all__ = [
     "User",
     "Team",
@@ -31,4 +32,5 @@ __all__ = [
     "AgentCapability",
     "AgentCapabilityAssignment",
     "WebsiteMonitorIncident",
+    "AgentShare",
 ]
