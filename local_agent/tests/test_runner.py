@@ -183,3 +183,33 @@ def test_runner_reports_capabilities_on_startup(mock_client_class):
         "process_control",
         "agent_heartbeat",
     }
+
+
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_runner_closes_client_when_loop_exits(mock_client_class):
+    mock_client = mock_client_class.return_value
+
+    with (
+        patch.object(
+            runner.time,
+            "sleep",
+            side_effect=RuntimeError("Simulated runner failure"),
+        ),
+        patch.object(
+            runner,
+            "collect_system_metrics",
+            return_value={},
+        ),
+        patch.object(
+            runner,
+            "collect_process_snapshot",
+            return_value=[],
+        ),
+    ):
+        with pytest.raises(
+            RuntimeError,
+            match="Simulated runner failure",
+        ):
+            runner.run_agent()
+
+    mock_client.close.assert_called_once()

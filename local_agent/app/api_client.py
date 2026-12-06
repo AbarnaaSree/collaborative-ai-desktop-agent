@@ -10,6 +10,8 @@ class AgentAPIClient:
     def __init__(self):
         self.base_url = settings.AGENT_SERVER_URL.rstrip("/")
         self.timeout = settings.AGENT_REQUEST_TIMEOUT_SECONDS
+        self._client = httpx.Client(timeout=self.timeout)
+        self._closed = False
 
     def _get_headers(self) -> dict:
         token = settings.AGENT_TOKEN.get_secret_value()
@@ -22,72 +24,59 @@ class AgentAPIClient:
             "Content-Type": "application/json",
         }
 
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("Agent API client is closed")
+
+    def _post(self, endpoint: str, **kwargs) -> dict:
+        self._ensure_open()
+
+        response = self._client.post(
+            f"{self.base_url}{endpoint}",
+            headers=self._get_headers(),
+            **kwargs,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def _get(self, endpoint: str) -> list[dict]:
+        self._ensure_open()
+
+        response = self._client.get(
+            f"{self.base_url}{endpoint}",
+            headers=self._get_headers(),
+        )
+        response.raise_for_status()
+        return response.json()
+
     def submit_metrics(self, metrics: dict) -> dict:
         """Submit system resource metrics to the backend."""
-
-        with httpx.Client(timeout=self.timeout) as client:
-            response = client.post(
-                f"{self.base_url}/api/v1/agents/metrics",
-                json=metrics,
-                headers=self._get_headers(),
-            )
-
-            response.raise_for_status()
-            return response.json()
+        return self._post("/api/v1/agents/metrics", json=metrics)
 
     def submit_process_snapshot(self, processes: list[dict]) -> dict:
         """Submit a process snapshot to the backend."""
-
         if not processes:
             raise ValueError("Process snapshot must contain at least one process")
 
-        with httpx.Client(timeout=self.timeout) as client:
-            response = client.post(
-                f"{self.base_url}/api/v1/agents/processes",
-                json={"processes": processes},
-                headers=self._get_headers(),
-            )
-
-            response.raise_for_status()
-            return response.json()
+        return self._post(
+            "/api/v1/agents/processes",
+            json={"processes": processes},
+        )
 
     def send_heartbeat(self) -> dict:
         """Send an agent heartbeat to the backend."""
-
-        with httpx.Client(timeout=self.timeout) as client:
-            response = client.post(
-                f"{self.base_url}/api/v1/agents/heartbeat",
-                headers=self._get_headers(),
-            )
-
-            response.raise_for_status()
-            return response.json()
+        return self._post("/api/v1/agents/heartbeat")
 
     def report_capabilities(self, capabilities: list[dict]) -> dict:
-        """Report the capabilities supported by this desktop agent."""
-
-        with httpx.Client(timeout=self.timeout) as client:
-            response = client.post(
-                f"{self.base_url}/api/v1/agents/capabilities",
-                json={"capabilities": capabilities},
-                headers=self._get_headers(),
-            )
-
-            response.raise_for_status()
-            return response.json()
-
+        """Report supported desktop agent capabilities."""
+        return self._post(
+            "/api/v1/agents/capabilities",
+            json={"capabilities": capabilities},
+        )
 
     def get_pending_commands(self) -> list[dict]:
         """Fetch and claim pending commands assigned to this agent."""
-
-        with httpx.Client(timeout=self.timeout) as client:
-            response = client.get(
-                f"{self.base_url}/api/v1/agents/commands/pending",
-                headers=self._get_headers(),
-            )
-
-            response.raise_for_status()
-            return response.json()
+        return self._get("/api/v1/agents/commands/pending")
 
     def report_command_result(
         self,
@@ -96,18 +85,25 @@ class AgentAPIClient:
         result_message: str | None = None,
     ) -> dict:
         """Report the execution result of a claimed command."""
-
         payload = {
             "status": status,
             "result_message": result_message,
         }
 
-        with httpx.Client(timeout=self.timeout) as client:
-            response = client.post(
-                f"{self.base_url}/api/v1/agents/commands/{command_uid}/result",
-                json=payload,
-                headers=self._get_headers(),
-            )
+        return self._post(
+            f"/api/v1/agents/commands/{command_uid}/result",
+            json=payload,
+        )
 
-            response.raise_for_status()
-            return response.json()
+    def close(self) -> None:
+        """Close the persistent HTTP connection pool."""
+        if not self._closed:
+            self._client.close()
+            self._closed = True
+
+    def __enter__(self):
+        self._ensure_open()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
