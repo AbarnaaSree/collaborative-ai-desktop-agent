@@ -8,7 +8,7 @@ from app.core.security import (
     generate_agent_token,
     hash_agent_token,
 )
-from app.models import Agent, TeamMember
+from app.models import Agent, TeamMember, AgentShare
 from app.schemas.agent import AgentRegistrationRequest
 from app.core.config import settings
 from app.services.activity_log_service import create_activity_log
@@ -131,25 +131,33 @@ def mark_stale_agents_offline(db: Session) -> int:
 
     return len(stale_agents)
 
+
 def get_user_agents(
     db: Session,
     user_id: int,
 ) -> list[Agent]:
-    """Retrieve agents owned by the user or shared with their teams."""
+    """Retrieve agents owned by the user or shared with them."""
 
     user_team_ids = select(TeamMember.team_id).where(
         TeamMember.user_id == user_id
     )
 
-    return list(
-        db.scalars(
-            select(Agent)
-            .where(
-                or_(
-                    Agent.registered_by == user_id,
-                    Agent.team_id.in_(user_team_ids),
-                )
-            )
-            .order_by(Agent.created_at.desc())
-        ).all()
+    individually_shared_agent_ids = select(
+        AgentShare.agent_id
+    ).where(
+        AgentShare.shared_with_user_id == user_id
     )
+
+    statement = (
+        select(Agent)
+        .where(
+            or_(
+                Agent.registered_by == user_id,
+                Agent.team_id.in_(user_team_ids),
+                Agent.id.in_(individually_shared_agent_ids),
+            )
+        )
+        .order_by(Agent.created_at.desc())
+    )
+
+    return list(db.scalars(statement).all())

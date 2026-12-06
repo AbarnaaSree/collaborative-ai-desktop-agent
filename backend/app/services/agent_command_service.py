@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Agent, AgentCommand
-from app.services.team_service import can_control_team_resource
+from app.services.agent_access_service import can_control_agent
 
 
 def create_stop_process_command(
@@ -22,17 +22,11 @@ def create_stop_process_command(
     if agent is None:
         return None
 
-    # Personal agents can only be controlled by their registrant.
-    if agent.team_id is None:
-        authorized = agent.registered_by == requested_by_user_id
-    else:
-        # Shared agents follow team role permissions.
-        authorized = can_control_team_resource(
-            db=db,
-            team_id=agent.team_id,
-            user_id=requested_by_user_id,
-        )
-    if not authorized:
+    if not can_control_agent(
+        db=db,
+        agent=agent,
+        user_id=requested_by_user_id,
+    ):
         return None
 
     command = AgentCommand(

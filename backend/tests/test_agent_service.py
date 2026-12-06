@@ -6,7 +6,13 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.core.security import verify_agent_token
-from app.models import User, Team, TeamMember, Agent
+from app.models import (
+    User,
+    Team,
+    TeamMember,
+    Agent,
+    AgentShare,
+)
 from app.schemas.agent import AgentRegistrationRequest
 from app.services.agent_service import (
     mark_stale_agents_offline,
@@ -18,7 +24,11 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.config import settings
 from app.models.activity_log import ActivityLog
-
+from app.services.agent_access_service import (
+    get_agent_access_level,
+    can_view_agent,
+    can_control_agent,
+)
 @pytest.fixture
 def db_session():
     """Create an isolated in-memory database for each test."""
@@ -62,6 +72,24 @@ def create_test_user(db, email):
 
     return user
 
+def create_test_agent(db, owner, team_id=None):
+    """Create a test agent owned by a user."""
+
+    agent_data = AgentRegistrationRequest(
+        name="Permission Test Agent",
+        hostname="PERMISSION-TEST-PC",
+        operating_system="Windows 11",
+        agent_version="1.0.0",
+        team_id=team_id,
+    )
+
+    agent, _ = register_agent(
+        db,
+        agent_data,
+        registered_by=owner.id,
+    )
+
+    return agent
 
 def test_register_personal_agent(db_session):
     """Test registering an agent without a team."""
@@ -367,3 +395,139 @@ def test_get_user_agents_includes_team_agents_for_members(db_session):
 
     assert any(item.id == agent.id for item in member_agents)
     assert all(item.id != agent.id for item in outsider_agents)
+
+
+def test_personal_agent_owner_has_control_access(db_session):
+    owner = create_test_user(db_session, "access-owner@example.com")
+    agent = create_test_agent(db_session, owner)
+
+    assert get_agent_access_level(db_session, agent, owner.id) == "control"
+    assert can_view_agent(db_session, agent, owner.id)
+    assert can_control_agent(db_session, agent, owner.id)
+
+
+def test_individually_shared_view_permission(db_session):
+    owner = create_test_user(db_session, "share-view-owner@example.com")
+    viewer = create_test_user(db_session, "share-view-user@example.com")
+    agent = create_test_agent(db_session, owner)
+
+    db_session.add(
+        AgentShare(
+            agent_id=agent.id,
+            shared_with_user_id=viewer.id,
+            granted_by_user_id=owner.id,
+            permission="view",
+        )
+    )
+    db_session.commit()
+
+    assert get_agent_access_level(db_session, agent, viewer.id) == "view"
+    assert can_view_agent(db_session, agent, viewer.id)
+    assert not can_control_agent(db_session, agent, viewer.id)
+
+
+def test_individually_shared_control_permission(db_session):
+    owner = create_test_user(db_session, "share-control-owner@example.com")
+    controller = create_test_user(db_session, "share-control-user@example.com")
+    agent = create_test_agent(db_session, owner)
+
+    db_session.add(
+        AgentShare(
+            agent_id=agent.id,
+            shared_with_user_id=controller.id,
+            granted_by_user_id=owner.id,
+            permission="control",
+        )
+    )
+    db_session.commit()
+
+    assert get_agent_access_level(db_session, agent, controller.id) == "control"
+    assert can_view_agent(db_session, agent, controller.id)
+    assert can_control_agent(db_session, agent, controller.id)
+
+
+def test_team_viewer_with_individual_control_gets_control(db_session):
+    owner = create_test_user(db_session, "team-share-owner@example.com")
+    viewer = create_test_user(db_session, "team-share-viewer@example.com")
+
+    team = Team(
+        name="Access Test Team",
+        description="Permission test",
+        created_by=owner.id,
+    )
+    db_session.add(team)
+    db_session.commit()
+    db_session.refresh(team)
+
+    db_session.add_all([
+        TeamMember(team_id=team.id, user_id=owner.id, role="owner"),
+        TeamMember(team_id=team.id, user_id=viewer.id, role="viewer"),
+    ])
+    db_session.commit()
+
+    agent = create_test_agent(db_session, owner, team.id)
+
+    db_session.add(
+        AgentShare(
+            agent_id=agent.id,
+            shared_with_user_id=viewer.id,
+            granted_by_user_id=owner.id,
+            permission="control",
+        )
+    )
+    db_session.commit()
+
+    assert get_agent_access_level(db_session, agent, viewer.id) == "control"
+    assert can_control_agent(db_session, agent, viewer.id)
+
+
+def test_team_controller_keeps_control_with_individual_view(db_session):
+    owner = create_test_user(db_session, "team-controller-owner@example.com")
+    controller = create_test_user(
+        db_session,
+        "team-controller-user@example.com",
+    )
+
+    team = Team(
+        name="Controller Access Team",
+        description="Permission test",
+        created_by=owner.id,
+    )
+    db_session.add(team)
+    db_session.commit()
+    db_session.refresh(team)
+
+    db_session.add_all([
+        TeamMember(team_id=team.id, user_id=owner.id, role="owner"),
+        TeamMember(
+            team_id=team.id,
+            user_id=controller.id,
+            role="controller",
+        ),
+    ])
+    db_session.commit()
+
+    agent = create_test_agent(db_session, owner, team.id)
+
+    db_session.add(
+        AgentShare(
+            agent_id=agent.id,
+            shared_with_user_id=controller.id,
+            granted_by_user_id=owner.id,
+            permission="view",
+        )
+    )
+    db_session.commit()
+
+    assert get_agent_access_level(db_session, agent, controller.id) == "control"
+    assert can_control_agent(db_session, agent, controller.id)
+
+
+def test_unshared_outsider_has_no_access(db_session):
+    owner = create_test_user(db_session, "outsider-owner@example.com")
+    outsider = create_test_user(db_session, "outsider-user@example.com")
+    agent = create_test_agent(db_session, owner)
+
+    assert get_agent_access_level(db_session, agent, outsider.id) == "none"
+    assert not can_view_agent(db_session, agent, outsider.id)
+    assert not can_control_agent(db_session, agent, outsider.id)

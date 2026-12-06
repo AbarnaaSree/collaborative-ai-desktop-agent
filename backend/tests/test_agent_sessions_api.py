@@ -3199,3 +3199,171 @@ def test_viewer_cannot_create_session_with_team_agent_api(client):
     )
 
     assert response.status_code == 403
+
+
+def create_individually_shared_agent_session(
+    client,
+    owner_email,
+    recipient_email,
+    permission=None,
+):
+    from app.models import AgentShare
+
+    owner_token = register_and_login_session_user(
+        client, owner_email
+    )
+    recipient_token = register_and_login_session_user(
+        client, recipient_email
+    )
+
+    # Register a personal desktop agent.
+    agent_id = register_session_test_agent(client, owner_token)
+
+    # Create a session associated with that agent.
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Individually Shared Agent Session",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 201
+    session_uid = response.json()["session_uid"]
+
+    # Grant individual access directly in the test database.
+    db = client.testing_session_local()
+
+    try:
+        owner = (
+            db.query(User)
+            .filter(User.email == owner_email)
+            .one()
+        )
+        recipient = (
+            db.query(User)
+            .filter(User.email == recipient_email)
+            .one()
+        )
+
+        if permission is not None:
+            db.add(
+                AgentShare(
+                    agent_id=agent_id,
+                    shared_with_user_id=recipient.id,
+                    granted_by_user_id=owner.id,
+                    permission=permission,
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
+
+    return owner_token, recipient_token, agent_id, session_uid
+
+
+def test_individual_view_share_can_view_agent_session_api(client):
+    _, recipient_token, _, session_uid = (
+        create_individually_shared_agent_session(
+            client,
+            "individual-view-owner@example.com",
+            "individual-view-recipient@example.com",
+            "view",
+        )
+    )
+
+    headers = {
+        "Authorization": f"Bearer {recipient_token}"
+    }
+
+    # Can view the shared session.
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=headers,
+    )
+    assert response.status_code == 200
+
+    # Shared session appears in the session list.
+    list_response = client.get(
+        "/api/v1/sessions",
+        headers=headers,
+    )
+    assert list_response.status_code == 200
+    assert any(
+        item["session_uid"] == session_uid
+        for item in list_response.json()
+    )
+
+    # View permission must not allow lifecycle control.
+    control_response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+    assert control_response.status_code == 403
+
+
+def test_individual_control_share_can_control_agent_session_api(client):
+    _, recipient_token, _, session_uid = (
+        create_individually_shared_agent_session(
+            client,
+            "individual-control-owner@example.com",
+            "individual-control-recipient@example.com",
+            "control",
+        )
+    )
+
+    headers = {
+        "Authorization": f"Bearer {recipient_token}"
+    }
+
+    # Can view the shared session.
+    view_response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=headers,
+    )
+    assert view_response.status_code == 200
+
+    # Control permission allows starting the session.
+    control_response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers=headers,
+    )
+
+    assert control_response.status_code == 200
+    assert control_response.json()["status"] == "running"
+
+
+def test_unshared_user_cannot_access_agent_session_api(client):
+    _, recipient_token, _, session_uid = (
+        create_individually_shared_agent_session(
+            client,
+            "unshared-agent-owner@example.com",
+            "unshared-agent-recipient@example.com",
+            None,
+        )
+    )
+
+    headers = {
+        "Authorization": f"Bearer {recipient_token}"
+    }
+
+    # No individual share means no access.
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=headers,
+    )
+    assert response.status_code == 404
+
+    # The session must not appear in the user's session list.
+    list_response = client.get(
+        "/api/v1/sessions",
+        headers=headers,
+    )
+    assert list_response.status_code == 200
+    assert all(
+        item["session_uid"] != session_uid
+        for item in list_response.json()
+    )

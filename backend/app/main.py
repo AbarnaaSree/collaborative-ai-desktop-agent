@@ -18,6 +18,7 @@ from app.services.session_runner import (
 )
 from app.services.session_worker_manager import session_worker_manager
 from app.api.ai_chat import router as ai_chat_router
+from app.api.approvals import router as approvals_router
 
 async def recover_running_sessions_once():
     """Attempt to recover all currently running sessions."""
@@ -103,6 +104,11 @@ app.include_router(
 
 app.include_router(
     agents_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    approvals_router,
     prefix="/api/v1",
 )
 

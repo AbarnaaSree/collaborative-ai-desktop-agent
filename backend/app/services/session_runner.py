@@ -688,7 +688,12 @@ def execute_process_monitor_session(
                 session.task_config or {}
             )
         except ValueError as error:
-            mark_session_failed(session_uid, str(error))
+            mark_session_failed(
+                session_uid,
+                str(error),
+                worker_id,
+                execution_token,
+            )
             return
 
     finally:
@@ -729,7 +734,12 @@ def execute_process_monitor_session(
             if not poll_success:
                 return
         except Exception as error:
-            mark_session_failed(session_uid, str(error))
+            mark_session_failed(
+                session_uid,
+                str(error),
+                worker_id,
+                execution_token,
+            )
             return
 
         wait_started = time.monotonic()
@@ -738,7 +748,11 @@ def execute_process_monitor_session(
             if stop_event is not None and stop_event.is_set():
                 return
 
-            session_status = get_session_status_safely(session_uid)
+            session_status = get_session_status_safely(
+                                session_uid,
+                                worker_id,
+                                execution_token,
+                            )
 
             if session_status is None:
                 return
@@ -843,7 +857,11 @@ def _execute_session_body(
         if should_stop():
             return
 
-        status = get_session_status_safely(session_uid)
+        status = get_session_status_safely(
+            session_uid,
+            worker_id,
+            execution_token,
+        )
 
         if status is None:
             return
