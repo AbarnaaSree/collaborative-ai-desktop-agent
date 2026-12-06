@@ -18,7 +18,7 @@ from app.services.capability_registry_service import seed_capabilities
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     """Create an isolated database and API test client."""
 
     engine = create_engine(
@@ -44,6 +44,12 @@ def client():
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+
+    # Prevent startup recovery from accessing the development database.
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
 
     with TestClient(app) as test_client:
         yield test_client

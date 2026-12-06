@@ -11,8 +11,13 @@ from app.core.config import settings
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     """Create a test client with an in-memory database."""
+
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
 
     engine = create_engine(
         "sqlite://",

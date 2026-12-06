@@ -13,8 +13,13 @@ from app.core.database import Base, get_db
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     """Create an isolated database and API test client."""
+
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
 
     engine = create_engine(
         "sqlite://",

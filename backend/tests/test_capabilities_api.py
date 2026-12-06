@@ -4,7 +4,12 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
-def test_list_capabilities_api():
+def test_list_capabilities_api(monkeypatch):
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
+
     with TestClient(app) as client:
         response = client.get("/api/v1/capabilities")
 
@@ -18,7 +23,12 @@ def test_list_capabilities_api():
     assert "system_report" in agent_types
 
 
-def test_get_website_monitor_capability_api():
+def test_get_website_monitor_capability_api(monkeypatch):
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
+
     with TestClient(app) as client:
         response = client.get(
             "/api/v1/capabilities/website_monitor"
@@ -34,7 +44,12 @@ def test_get_website_monitor_capability_api():
     assert "check_website_availability" in data["capabilities"]
 
 
-def test_get_unknown_capability_api():
+def test_get_unknown_capability_api(monkeypatch):
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
+
     with TestClient(app) as client:
         response = client.get(
             "/api/v1/capabilities/unknown_agent"

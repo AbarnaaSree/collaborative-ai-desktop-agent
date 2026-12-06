@@ -12,8 +12,12 @@ from app.core.security import decode_access_token
 from app.core.security import create_access_token
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     # Use one shared in-memory SQLite database
+    monkeypatch.setattr(
+        "app.main.get_running_monitor_sessions",
+        lambda: [],
+    )
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},

@@ -12,6 +12,7 @@ class AgentSessionCreate(BaseModel):
     agent_type: str = Field(min_length=1, max_length=100)
     task_config: dict = Field(default_factory=dict)
     agent_id: int | None = None
+    team_id: int | None = None
 
     @model_validator(mode="after")
     def validate_task_configuration(self):
@@ -135,6 +136,7 @@ class AgentSessionResponse(BaseModel):
     task_config: dict
     result: dict | None
     owner_id: int
+    team_id: int | None
     agent_id: int | None
     status: str
     created_at: datetime

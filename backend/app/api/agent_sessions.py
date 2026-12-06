@@ -52,6 +52,11 @@ def create_agent_session(
             session_data=session_data,
             current_user=current_user,
         )
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(error),
+        ) from error
     except ValueError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -398,6 +403,11 @@ def _change_session_status(
             current_user=current_user,
             action=action,
         )
+    except PermissionError as error:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(error),
+        ) from error
 
     except LookupError as error:
         raise HTTPException(

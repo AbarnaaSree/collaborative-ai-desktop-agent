@@ -16,6 +16,9 @@ from app.models import (
     WebsiteMonitorCheck,
     ProcessMonitorEvent,
     WebsiteMonitorIncident,
+    Team,
+    TeamMember,
+    User,
 )
 from app.api import agent_sessions as agent_sessions_api
 from app.models import AgentProcessSnapshot
@@ -120,6 +123,69 @@ def register_session_test_agent(client, user_token):
 
     assert response.status_code == 201
     return response.json()["id"]
+
+
+def create_session_test_team(client, owner_email, member_roles):
+    """Create a team with an owner and members having specified roles."""
+
+    owner_token = register_and_login_session_user(
+        client, owner_email
+    )
+
+    member_tokens = {}
+    member_ids = {}
+
+    db = client.testing_session_local()
+
+    try:
+        owner = (
+            db.query(User)
+            .filter(User.email == owner_email)
+            .one()
+        )
+
+        team = Team(
+            name="Shared Session Test Team",
+            description="Team for shared session tests",
+            created_by=owner.id,
+        )
+        db.add(team)
+        db.flush()
+
+        db.add(
+            TeamMember(
+                team_id=team.id,
+                user_id=owner.id,
+                role="owner",
+            )
+        )
+
+        for role, email in member_roles.items():
+            token = register_and_login_session_user(client, email)
+
+            member = (
+                db.query(User)
+                .filter(User.email == email)
+                .one()
+            )
+
+            db.add(
+                TeamMember(
+                    team_id=team.id,
+                    user_id=member.id,
+                    role=role,
+                )
+            )
+
+            member_tokens[role] = token
+            member_ids[role] = member.id
+
+        db.commit()
+
+        return team.id, owner_token, member_tokens
+
+    finally:
+        db.close()
 
 
 def test_create_agent_session_api(client):
@@ -2747,3 +2813,389 @@ def test_website_monitor_incident_summary_rejects_process_monitor_session(client
     )
 
     assert response.status_code == 400
+
+
+def test_team_member_can_view_shared_session_api(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "shared-session-owner@example.com",
+        {
+            "controller": "shared-session-controller@example.com",
+            "viewer": "shared-session-viewer@example.com",
+        },
+    )
+
+    owner_headers = {
+        "Authorization": f"Bearer {owner_token}"
+    }
+    controller_headers = {
+        "Authorization": f"Bearer {members['controller']}"
+    }
+    viewer_headers = {
+        "Authorization": f"Bearer {members['viewer']}"
+    }
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers=owner_headers,
+        json={
+            "name": "Shared Website Monitor",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {
+                "url": get_test_website_url(),
+                "interval_seconds": 60,
+            },
+        },
+    )
+
+    assert create_response.status_code == 201
+
+    data = create_response.json()
+    session_uid = data["session_uid"]
+
+    assert data["team_id"] == team_id
+
+    # Controller can view the shared session.
+    controller_response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=controller_headers,
+    )
+    assert controller_response.status_code == 200
+
+    # Viewer can view the shared session.
+    viewer_response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=viewer_headers,
+    )
+    assert viewer_response.status_code == 200
+
+    # Shared session appears in team members' session lists.
+    viewer_list = client.get(
+        "/api/v1/sessions",
+        headers=viewer_headers,
+    )
+
+    assert viewer_list.status_code == 200
+    assert any(
+        item["session_uid"] == session_uid
+        for item in viewer_list.json()
+    )
+
+
+def test_viewer_cannot_control_shared_session_api(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "viewer-control-owner@example.com",
+        {
+            "viewer": "viewer-control-member@example.com",
+        },
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Viewer Permission Test",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {
+                "url": get_test_website_url(),
+            },
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers={
+            "Authorization": f"Bearer {members['viewer']}"
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_controller_can_control_shared_session_api(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "controller-owner@example.com",
+        {
+            "controller": "controller-member@example.com",
+        },
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Controller Permission Test",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {
+                "url": get_test_website_url(),
+            },
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers={
+            "Authorization": f"Bearer {members['controller']}"
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+
+
+def test_outsider_cannot_access_shared_session_api(client):
+    team_id, owner_token, _ = create_session_test_team(
+        client,
+        "outsider-test-owner@example.com",
+        {},
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Private Team Session",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {
+                "url": get_test_website_url(),
+            },
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    outsider_token = register_and_login_session_user(
+        client,
+        "shared-session-outsider@example.com",
+    )
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers={"Authorization": f"Bearer {outsider_token}"},
+    )
+
+    assert response.status_code == 404
+
+def test_admin_can_control_shared_session_api(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "admin-session-owner@example.com",
+        {"admin": "admin-session-member@example.com"},
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Admin Permission Test",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {"url": get_test_website_url()},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.post(
+        f"/api/v1/sessions/{session_uid}/start",
+        headers={"Authorization": f"Bearer {members['admin']}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "running"
+
+def test_viewer_cannot_create_team_session_api(client):
+    team_id, _, members = create_session_test_team(
+        client,
+        "viewer-create-owner@example.com",
+        {"viewer": "viewer-create-member@example.com"},
+    )
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {members['viewer']}"},
+        json={
+            "name": "Viewer Created Session",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {"url": get_test_website_url()},
+        },
+    )
+
+    assert response.status_code == 403
+
+def test_personal_session_remains_private_api(client):
+    owner_token = register_and_login_session_user(
+        client, "personal-session-owner@example.com"
+    )
+    outsider_token = register_and_login_session_user(
+        client, "personal-session-outsider@example.com"
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Personal Session",
+            "agent_type": "website_monitor",
+            "task_config": {"url": get_test_website_url()},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers={"Authorization": f"Bearer {outsider_token}"},
+    )
+
+    assert response.status_code == 404
+
+def test_removed_team_member_loses_shared_session_access(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "removed-member-owner@example.com",
+        {"controller": "removed-session-member@example.com"},
+    )
+
+    create_response = client.post(
+        "/api/v1/sessions",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Membership Removal Test",
+            "agent_type": "website_monitor",
+            "team_id": team_id,
+            "task_config": {"url": get_test_website_url()},
+        },
+    )
+
+    assert create_response.status_code == 201
+    session_uid = create_response.json()["session_uid"]
+
+    # Verify the member initially has access.
+    headers = {
+        "Authorization": f"Bearer {members['controller']}"
+    }
+
+    assert client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=headers,
+    ).status_code == 200
+
+    # Remove the member from the team.
+    db = client.testing_session_local()
+
+    try:
+        from app.services.team_service import remove_team_member
+
+        member = (
+            db.query(User)
+            .filter(
+                User.email == "removed-session-member@example.com"
+            )
+            .one()
+        )
+
+        remove_team_member(db, team_id, member.id)
+
+    finally:
+        db.close()
+
+    # The removed member must lose access immediately.
+    response = client.get(
+        f"/api/v1/sessions/{session_uid}",
+        headers=headers,
+    )
+
+    assert response.status_code == 404
+
+def test_controller_can_create_session_with_team_agent_api(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "team-agent-session-owner@example.com",
+        {"controller": "team-agent-session-controller@example.com"},
+    )
+
+    registration = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Shared Session Agent",
+            "hostname": "SHARED-SESSION-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+            "team_id": team_id,
+        },
+    )
+
+    assert registration.status_code == 201
+    agent_id = registration.json()["id"]
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={
+            "Authorization": f"Bearer {members['controller']}"
+        },
+        json={
+            "name": "Shared Process Monitor",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["team_id"] == team_id
+    assert response.json()["agent_id"] == agent_id
+
+def test_viewer_cannot_create_session_with_team_agent_api(client):
+    team_id, owner_token, members = create_session_test_team(
+        client,
+        "team-agent-viewer-owner@example.com",
+        {"viewer": "team-agent-viewer@example.com"},
+    )
+
+    registration = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {owner_token}"},
+        json={
+            "name": "Viewer Restricted Agent",
+            "hostname": "VIEWER-TEST-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+            "team_id": team_id,
+        },
+    )
+
+    assert registration.status_code == 201
+    agent_id = registration.json()["id"]
+
+    response = client.post(
+        "/api/v1/sessions",
+        headers={
+            "Authorization": f"Bearer {members['viewer']}"
+        },
+        json={
+            "name": "Viewer Process Monitor",
+            "agent_type": "process_monitor",
+            "agent_id": agent_id,
+            "task_config": {},
+        },
+    )
+
+    assert response.status_code == 403
