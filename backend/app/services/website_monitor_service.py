@@ -122,38 +122,38 @@ async def check_website(
         response = None
         request_deadline = perf_counter() + timeout_seconds
 
-        async with httpx.AsyncClient(
-            timeout=timeout_seconds,
-            follow_redirects=False,
-            trust_env=False,
-        ) as client:
+        async with asyncio.timeout(timeout_seconds):
+            async with httpx.AsyncClient(
+                timeout=timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+            ) as client:
 
-            for validated_ip in validated_ips:
-                remaining = request_deadline - perf_counter()
+                for validated_ip in validated_ips:
+                    remaining = request_deadline - perf_counter()
 
-                if remaining <= 0:
-                    break
+                    if remaining <= 0:
+                        break
 
-                pinned_url = original_url.copy_with(
-                    host=validated_ip
-                )
+                    pinned_url = original_url.copy_with(
+                        host=validated_ip
+                    )
 
-                try:
-                    async with asyncio.timeout(remaining):
+                    try:
                         response = await client.get(
                             pinned_url,
                             headers={"Host": host_header},
                             extensions=extensions,
                             timeout=remaining,
                         )
-                    break
+                        break
 
-                except (
-                    httpx.ConnectError,
-                    httpx.TimeoutException,
-                    TimeoutError,
-                ) as error:
-                    last_error = error
+                    except (
+                        httpx.ConnectError,
+                        httpx.TimeoutException,
+                    ) as error:
+                        last_error = error
+
 
         if response is None:
             if last_error is not None:
