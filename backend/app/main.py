@@ -19,13 +19,9 @@ from app.services.session_runner import (
 from app.services.session_worker_manager import session_worker_manager
 from app.api.ai_chat import router as ai_chat_router
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Manage background agent and website-monitor tasks."""
+async def recover_running_sessions_once():
+    """Attempt to recover all currently running sessions."""
 
-    monitor_task = asyncio.create_task(monitor_agents())
-
-    # Restore running monitoring sessions after backend restart.
     session_uids = await asyncio.to_thread(
         get_running_monitor_sessions
     )
@@ -41,20 +37,51 @@ async def lifespan(app: FastAPI):
 
         except Exception as error:
             print(
-                f"Failed to restore session {session_uid}: {error}"
+                f"Failed to recover session {session_uid}: {error}"
             )
             continue
 
-    yield
 
-    monitor_task.cancel()
+async def recover_running_sessions_periodically():
+    """Continuously recover running sessions with expired leases."""
+
+    while True:
+        try:
+            await recover_running_sessions_once()
+
+        except Exception as error:
+            print(f"Session recovery scan failed: {error}")
+
+        await asyncio.sleep(5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Manage background monitoring and session recovery."""
+
+    monitor_task = asyncio.create_task(monitor_agents())
+
+    # Restore running sessions immediately during startup.
+    await recover_running_sessions_once()
+
+    # Continue checking for expired leases periodically.
+    recovery_task = asyncio.create_task(
+        recover_running_sessions_periodically()
+    )
 
     try:
-        await monitor_task
-    except asyncio.CancelledError:
-        pass
+        yield
+
     finally:
-        # Stop API-started and recovered workers, then wait for them.
+        recovery_task.cancel()
+        monitor_task.cancel()
+
+        await asyncio.gather(
+            recovery_task,
+            monitor_task,
+            return_exceptions=True,
+        )
+
         await asyncio.to_thread(
             session_worker_manager.stop_all_and_wait
         )

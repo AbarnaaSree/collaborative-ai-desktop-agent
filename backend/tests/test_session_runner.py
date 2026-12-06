@@ -715,3 +715,179 @@ def test_compare_process_data_detects_pid_reuse():
 
     assert event_types.count("process_started") == 1
     assert event_types.count("process_terminated") == 1
+
+def test_execute_session_releases_lease_after_normal_exit(monkeypatch):
+    heartbeat_stop_event = Event()
+    lease_lost_event = Event()
+    heartbeat_joined = []
+
+    released = []
+    executed = []
+
+    class FakeThread:
+        def join(self, timeout=None):
+            heartbeat_joined.append(True)
+
+    class FakeDB:
+        def close(self):
+            pass
+
+    def fake_start_heartbeat(session_uid, worker_id, token):
+        executed.append("heartbeat_started")
+        return (
+            heartbeat_stop_event,
+            lease_lost_event,
+            FakeThread(),
+        )
+
+    def fake_execute_body(
+        session_uid,
+        stop_event,
+        worker_id,
+        token,
+        lease_event,
+    ):
+        executed.append("execution_started")
+        assert lease_event is lease_lost_event
+
+    def fake_release(db, session_uid, worker_id, token):
+        released.append((session_uid, worker_id, token))
+        return True
+
+    monkeypatch.setattr(
+        session_runner,
+        "_start_lease_heartbeat",
+        fake_start_heartbeat,
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "_execute_session_body",
+        fake_execute_body,
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "release_session",
+        fake_release,
+    )
+
+    session_runner.execute_session(
+        "session-1",
+        Event(),
+        "worker-1",
+        "token-1",
+    )
+
+    assert executed == ["heartbeat_started", "execution_started"]
+    assert heartbeat_stop_event.is_set()
+    assert heartbeat_joined == [True]
+    assert released == [("session-1", "worker-1", "token-1")]
+
+
+def test_execute_session_releases_lease_after_execution_error(monkeypatch):
+    heartbeat_stop_event = Event()
+    lease_lost_event = Event()
+    released = []
+
+    class FakeThread:
+        def join(self, timeout=None):
+            pass
+
+    class FakeDB:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(
+        session_runner,
+        "_start_lease_heartbeat",
+        lambda *args: (
+            heartbeat_stop_event,
+            lease_lost_event,
+            FakeThread(),
+        ),
+    )
+
+    def fake_execute_body(*args):
+        raise RuntimeError("Simulated execution failure")
+
+    monkeypatch.setattr(
+        session_runner,
+        "_execute_session_body",
+        fake_execute_body,
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "release_session",
+        lambda db, uid, worker, token: released.append(
+            (uid, worker, token)
+        ),
+    )
+
+    try:
+        session_runner.execute_session(
+            "session-2",
+            Event(),
+            "worker-2",
+            "token-2",
+        )
+        assert False, "Expected RuntimeError was not raised"
+    except RuntimeError as error:
+        assert str(error) == "Simulated execution failure"
+
+    assert heartbeat_stop_event.is_set()
+    assert released == [("session-2", "worker-2", "token-2")]
+
+
+def test_lease_heartbeat_stops_when_renewal_fails(monkeypatch):
+    class FakeEvent:
+        def __init__(self):
+            self.value = False
+
+        def wait(self, timeout=None):
+            return False
+
+        def set(self):
+            self.value = True
+
+        def is_set(self):
+            return self.value
+
+    class FakeDB:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(session_runner, "Event", FakeEvent)
+    monkeypatch.setattr(
+        session_runner,
+        "SessionLocal",
+        lambda: FakeDB(),
+    )
+    monkeypatch.setattr(
+        session_runner,
+        "renew_lease",
+        lambda *args: False,
+    )
+
+    stop_event, lease_lost_event, thread = (
+        session_runner._start_lease_heartbeat(
+            "session-3",
+            "worker-3",
+            "token-3",
+        )
+    )
+
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert lease_lost_event.is_set()
+
+    stop_event.set()

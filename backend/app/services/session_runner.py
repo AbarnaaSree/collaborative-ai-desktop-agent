@@ -2,9 +2,14 @@
 import asyncio
 import time
 from datetime import datetime, timezone
-from threading import Event
+from threading import Event, Thread
 
-from sqlalchemy import inspect
+from app.services.session_execution_coordinator import (
+    renew_lease,
+    release_session,
+)
+
+from sqlalchemy import inspect, update
 
 from app.core.database import SessionLocal
 from app.models import (
@@ -21,7 +26,47 @@ from app.services.agent_process_service import (
     get_process_snapshots_after,
     get_process_snapshot_by_uid,
 )
+def _start_lease_heartbeat(
+    session_uid: str,
+    worker_id: str,
+    execution_token: str,
+) -> tuple[Event, Event, Thread]:
+    """Renew the execution lease in the background."""
 
+    heartbeat_stop_event = Event()
+    lease_lost_event = Event()
+
+    def heartbeat() -> None:
+        while not heartbeat_stop_event.wait(10):
+            db = SessionLocal()
+
+            try:
+                renewed = renew_lease(
+                    db,
+                    session_uid,
+                    worker_id,
+                    execution_token,
+                )
+
+                if not renewed:
+                    lease_lost_event.set()
+                    return
+
+            except Exception:
+                lease_lost_event.set()
+                return
+
+            finally:
+                db.close()
+
+    thread = Thread(
+        target=heartbeat,
+        name=f"session-lease-{session_uid}",
+        daemon=True,
+    )
+    thread.start()
+
+    return heartbeat_stop_event, lease_lost_event, thread
 
 def get_monitor_interval(task_config: dict) -> int:
     """Return a validated website-monitor interval in seconds."""
@@ -177,6 +222,8 @@ def save_process_monitor_events(
     previous_processes: list[AgentProcess],
     current_processes: list[AgentProcess],
     task_config: dict,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
 ) -> bool:
     """Compare snapshots, persist events and advance the session cursor."""
 
@@ -191,6 +238,14 @@ def save_process_monitor_events(
         )
 
         if session is None or session.status != "running":
+            return False
+        if not _fence_session_write(
+            db,
+            session_uid,
+            worker_id,
+            execution_token,
+        ):
+            db.rollback()
             return False
 
         events = compare_process_data(
@@ -246,6 +301,8 @@ def save_process_monitor_events(
 def establish_process_monitor_baseline(
     session_uid: str,
     snapshot_record: AgentProcessSnapshot,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
 ) -> bool:
     """Save the initial snapshot without generating process events."""
 
@@ -260,6 +317,14 @@ def establish_process_monitor_baseline(
         )
 
         if session is None or session.status != "running":
+            return False
+        if not _fence_session_write(
+            db,
+            session_uid,
+            worker_id,
+            execution_token,
+        ):
+            db.rollback()
             return False
 
         result = dict(session.result or {})
@@ -303,7 +368,11 @@ def establish_process_monitor_baseline(
         db.close()
 
 
-def execute_process_monitor_poll(session_uid: str) -> bool:
+def execute_process_monitor_poll(
+    session_uid: str,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
+) -> bool:
     """Process all new snapshots for one process-monitoring session."""
 
     db = SessionLocal()
@@ -396,6 +465,8 @@ def execute_process_monitor_poll(session_uid: str) -> bool:
         return establish_process_monitor_baseline(
             session_uid,
             baseline,
+            worker_id,
+            execution_token,
         )
 
     # Process every new snapshot in ascending ID order.
@@ -406,6 +477,8 @@ def execute_process_monitor_poll(session_uid: str) -> bool:
             previous_processes=previous_processes,
             current_processes=current_processes,
             task_config=result.get("task_config", {}),
+            worker_id=worker_id,
+            execution_token=execution_token,
         ):
             return False
 
@@ -431,6 +504,8 @@ def get_session_status(session_uid: str) -> str | None:
 def execute_website_monitor_check(
     session_uid: str,
     url: str,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
 ) -> bool:
     """Perform one check and save history and incident lifecycle."""
 
@@ -453,6 +528,14 @@ def execute_website_monitor_check(
         )
 
         if session is None or session.status != "running":
+            return False
+        if not _fence_session_write(
+            db,
+            session_uid,
+            worker_id,
+            execution_token,
+        ):
+            db.rollback()
             return False
 
         history = WebsiteMonitorCheck(
@@ -508,6 +591,8 @@ def execute_website_monitor_check(
 def mark_session_failed(
     session_uid: str,
     error_message: str,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
 ) -> None:
     """Mark a running session as failed."""
 
@@ -522,6 +607,14 @@ def mark_session_failed(
         )
 
         if session is None or session.status != "running":
+            return
+        if not _fence_session_write(
+            db,
+            session_uid,
+            worker_id,
+            execution_token,
+        ):
+            db.rollback()
             return
 
         now = datetime.now(timezone.utc)
@@ -538,18 +631,34 @@ def mark_session_failed(
     finally:
         db.close()
 
-def get_session_status_safely(session_uid: str) -> str | None:
-    """Read session status and mark the session failed if lookup errors."""
+def get_session_status_safely(
+    session_uid: str,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
+) -> str | None:
+    """Read session status and mark the session failed safely."""
     try:
         return get_session_status(session_uid)
     except Exception as error:
-        mark_session_failed(session_uid, str(error))
+        if worker_id is not None and execution_token is not None:
+            mark_session_failed(
+                session_uid,
+                str(error),
+                worker_id,
+                execution_token,
+            )
+        else:
+            mark_session_failed(session_uid, str(error))
+
         return None
 
 
 def execute_process_monitor_session(
     session_uid: str,
     stop_event: Event | None = None,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
+    lease_lost_event: Event | None = None,
 ) -> None:
     """Continuously monitor process snapshots for a session."""
 
@@ -569,6 +678,8 @@ def execute_process_monitor_session(
             mark_session_failed(
                 session_uid,
                 "Process monitoring requires a desktop agent",
+                worker_id,
+                execution_token,
             )
             return
 
@@ -582,12 +693,18 @@ def execute_process_monitor_session(
 
     finally:
         db.close()
+    if lease_lost_event is not None and lease_lost_event.is_set():
+        return
 
     while True:
         if stop_event is not None and stop_event.is_set():
             return
 
-        session_status = get_session_status_safely(session_uid)
+        session_status = get_session_status_safely(
+                            session_uid,
+                            worker_id,
+                            execution_token,
+                        )
 
         if session_status is None:
             return
@@ -600,7 +717,17 @@ def execute_process_monitor_session(
             continue
 
         try:
-            execute_process_monitor_poll(session_uid)
+            if worker_id is not None and execution_token is not None:
+                poll_success = execute_process_monitor_poll(
+                    session_uid,
+                    worker_id,
+                    execution_token,
+                )
+            else:
+                poll_success = execute_process_monitor_poll(session_uid)
+
+            if not poll_success:
+                return
         except Exception as error:
             mark_session_failed(session_uid, str(error))
             return
@@ -624,11 +751,35 @@ def execute_process_monitor_session(
 
             time.sleep(1)
 
-def execute_session(
+
+def _execute_session_body(
     session_uid: str,
     stop_event: Event | None = None,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
+    lease_lost_event: Event | None = None,
 ) -> None:
-    """Continuously monitor a website until the session is stopped."""
+    """Execute a monitoring session with lease ownership protection."""
+
+    def fail_session(error_message: str) -> None:
+        if worker_id is not None and execution_token is not None:
+            mark_session_failed(
+                session_uid,
+                error_message,
+                worker_id,
+                execution_token,
+            )
+        else:
+            mark_session_failed(session_uid, error_message)
+
+    def should_stop() -> bool:
+        return (
+            (stop_event is not None and stop_event.is_set())
+            or (
+                lease_lost_event is not None
+                and lease_lost_event.is_set()
+            )
+        )
 
     db = SessionLocal()
 
@@ -646,9 +797,8 @@ def execute_session(
 
         if agent_type == "process_monitor":
             if session.agent_id is None:
-                mark_session_failed(
-                    session_uid,
-                    "Process monitoring requires a desktop agent",
+                fail_session(
+                    "Process monitoring requires a desktop agent"
                 )
                 return
 
@@ -656,44 +806,49 @@ def execute_session(
             url = session.task_config.get("url")
 
             if not isinstance(url, str) or not url.strip():
-                mark_session_failed(
-                    session_uid,
-                    "Session task_config must contain a URL",
+                fail_session(
+                    "Session task_config must contain a URL"
                 )
                 return
 
             try:
                 interval = get_monitor_interval(session.task_config)
             except ValueError as error:
-                mark_session_failed(session_uid, str(error))
+                fail_session(str(error))
                 return
 
         else:
-            mark_session_failed(
-                session_uid,
-                f"Unsupported agent type: {agent_type}",
+            fail_session(
+                f"Unsupported agent type: {agent_type}"
             )
             return
 
-
     finally:
         db.close()
-    if agent_type == "process_monitor":
-        execute_process_monitor_session(session_uid, stop_event)
+
+    if should_stop():
         return
+
+    if agent_type == "process_monitor":
+        execute_process_monitor_session(
+            session_uid,
+            stop_event,
+            worker_id,
+            execution_token,
+            lease_lost_event,
+        )
+        return
+
     while True:
-        if stop_event is not None and stop_event.is_set():
+        if should_stop():
             return
+
         status = get_session_status_safely(session_uid)
 
         if status is None:
             return
 
-        if status is None or status in {
-            "stopped",
-            "completed",
-            "failed",
-        }:
+        if status in {"stopped", "completed", "failed"}:
             return
 
         if status == "paused":
@@ -701,35 +856,112 @@ def execute_session(
             continue
 
         try:
-            execute_website_monitor_check(session_uid, url)
+            if worker_id is not None and execution_token is not None:
+                check_success = execute_website_monitor_check(
+                    session_uid,
+                    url,
+                    worker_id,
+                    execution_token,
+                )
+            else:
+                check_success = execute_website_monitor_check(
+                    session_uid,
+                    url,
+                )
+
+            if not check_success:
+                return
+
         except ValueError as error:
-            mark_session_failed(session_uid, str(error))
+            fail_session(str(error))
             return
+
         except Exception as error:
-            mark_session_failed(session_uid, str(error))
+            fail_session(str(error))
             return
 
         wait_started = time.monotonic()
 
         while time.monotonic() - wait_started < interval:
-            if stop_event is not None and stop_event.is_set():
+            if should_stop():
                 return
+
             status = get_session_status_safely(session_uid)
 
             if status is None:
                 return
 
-            if status is None or status in {
-                "stopped",
-                "completed",
-                "failed",
-            }:
+            if status in {"stopped", "completed", "failed"}:
                 return
 
             if status == "paused":
                 break
 
             time.sleep(1)
+
+
+def execute_session(
+    session_uid: str,
+    stop_event: Event | None = None,
+    worker_id: str | None = None,
+    execution_token: str | None = None,
+) -> None:
+    """
+    Manage the execution lifecycle, heartbeat and lease release.
+    """
+
+    # Preserve backward compatibility for direct calls and tests.
+    if worker_id is None or execution_token is None:
+        _execute_session_body(
+            session_uid,
+            stop_event,
+        )
+        return
+
+    heartbeat_stop_event = None
+    lease_lost_event = None
+    heartbeat_thread = None
+
+    try:
+        (
+            heartbeat_stop_event,
+            lease_lost_event,
+            heartbeat_thread,
+        ) = _start_lease_heartbeat(
+            session_uid,
+            worker_id,
+            execution_token,
+        )
+
+        _execute_session_body(
+            session_uid,
+            stop_event,
+            worker_id,
+            execution_token,
+            lease_lost_event,
+        )
+
+    finally:
+        # Stop and join the heartbeat before releasing ownership.
+        if heartbeat_stop_event is not None:
+            heartbeat_stop_event.set()
+
+        if heartbeat_thread is not None:
+            heartbeat_thread.join(timeout=5)
+
+        # Release only this worker's lease.
+        db = SessionLocal()
+
+        try:
+            release_session(
+                db,
+                session_uid,
+                worker_id,
+                execution_token,
+            )
+        finally:
+            db.close()
+
 
 def get_running_monitor_sessions() -> list[str]:
     """Return UIDs of running monitoring sessions."""
@@ -756,3 +988,39 @@ def get_running_monitor_sessions() -> list[str]:
 
     finally:
         db.close()
+
+def _fence_session_write(
+    db,
+    session_uid: str,
+    worker_id: str | None,
+    execution_token: str | None,
+) -> bool:
+    """
+    Atomically verify execution ownership before writing session data.
+
+    The conditional UPDATE and subsequent data writes must be committed
+    in the same transaction.
+    """
+
+    # Preserve compatibility with existing direct test/helper calls.
+    if worker_id is None or execution_token is None:
+        return True
+
+    now = datetime.now(timezone.utc)
+
+    statement = (
+        update(AgentSession)
+        .where(
+            AgentSession.session_uid == session_uid,
+            AgentSession.status == "running",
+            AgentSession.execution_worker_id == worker_id,
+            AgentSession.execution_token == execution_token,
+            AgentSession.execution_lease_expires_at > now,
+        )
+        .values(last_activity_at=now)
+        .execution_options(synchronize_session=False)
+    )
+
+    result = db.execute(statement)
+
+    return result.rowcount == 1

@@ -7,10 +7,20 @@ from app.services.session_worker_manager import SessionWorkerManager
 
 def test_start_worker_and_ignore_duplicate_start(monkeypatch):
     manager = worker_manager_module.SessionWorkerManager()
+    monkeypatch.setattr(
+        worker_manager_module,
+        "claim_session",
+        lambda db, session_uid, worker_id: "test-execution-token",
+    )
     started = Event()
     finished = Event()
 
-    def fake_execute_session(session_uid, stop_event):
+    def fake_execute_session(
+        session_uid,
+        stop_event,
+        worker_id,
+        execution_token,
+    ):
         started.set()
         stop_event.wait()
         finished.set()
@@ -35,10 +45,20 @@ def test_start_worker_and_ignore_duplicate_start(monkeypatch):
 
 def test_stop_all_signals_and_waits_for_workers(monkeypatch):
     manager = worker_manager_module.SessionWorkerManager()
+    monkeypatch.setattr(
+        worker_manager_module,
+        "claim_session",
+        lambda db, session_uid, worker_id: "test-execution-token",
+    )
     started = {}
     finished = {}
 
-    def fake_execute_session(session_uid, stop_event):
+    def fake_execute_session(
+        session_uid,
+        stop_event,
+        worker_id,
+        execution_token,
+    ):
         started[session_uid] = Event()
         finished[session_uid] = Event()
 
@@ -65,6 +85,11 @@ def test_stop_all_signals_and_waits_for_workers(monkeypatch):
 
 def test_stopped_worker_can_be_restarted(monkeypatch):
     manager = worker_manager_module.SessionWorkerManager()
+    monkeypatch.setattr(
+        worker_manager_module,
+        "claim_session",
+        lambda db, session_uid, worker_id: "test-execution-token",
+    )
 
     first_started = Event()
     first_finished = Event()
@@ -73,7 +98,12 @@ def test_stopped_worker_can_be_restarted(monkeypatch):
 
     call_count = 0
 
-    def fake_execute_session(session_uid, stop_event):
+    def fake_execute_session(
+        session_uid,
+        stop_event,
+        worker_id,
+        execution_token,
+    ):
         nonlocal call_count
         call_count += 1
 
@@ -115,6 +145,11 @@ def test_stopped_worker_can_be_restarted(monkeypatch):
 
 def test_concurrent_start_creates_only_one_worker(monkeypatch):
     manager = SessionWorkerManager()
+    monkeypatch.setattr(
+        worker_manager_module,
+        "claim_session",
+        lambda db, session_uid, worker_id: "test-execution-token",
+    )
 
     start_barrier = Barrier(8)
     worker_started = Event()
@@ -124,7 +159,12 @@ def test_concurrent_start_creates_only_one_worker(monkeypatch):
     call_count = 0
     results = []
 
-    def fake_execute_session(session_uid, stop_event):
+    def fake_execute_session(
+        session_uid,
+        stop_event,
+        worker_id,
+        execution_token,
+    ):
         nonlocal call_count
 
         with calls_lock:
@@ -167,11 +207,21 @@ def test_concurrent_start_creates_only_one_worker(monkeypatch):
 
 def test_stop_signals_worker_and_worker_exits(monkeypatch):
     manager = SessionWorkerManager()
+    monkeypatch.setattr(
+        worker_manager_module,
+        "claim_session",
+        lambda db, session_uid, worker_id: "test-execution-token",
+    )
 
     started = Event()
     finished = Event()
 
-    def fake_execute_session(session_uid, stop_event):
+    def fake_execute_session(
+        session_uid,
+        stop_event,
+        worker_id,
+        execution_token,
+    ):
         started.set()
         stop_event.wait()
         finished.set()
