@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import pytest
+import httpx
 
 from local_agent.app import runner
 
@@ -72,7 +73,13 @@ def test_runner_reports_unsupported_command(mock_client_class, mock_stop_process
 @patch("local_agent.app.runner.AgentAPIClient")
 def test_runner_continues_when_heartbeat_fails(mock_client_class):
     mock_client = mock_client_class.return_value
-    mock_client.send_heartbeat.side_effect = Exception("Backend unavailable")
+    mock_client.send_heartbeat.side_effect = httpx.ConnectError(
+        "Backend unavailable",
+        request=httpx.Request(
+            "POST",
+            "https://backend.example.com/heartbeat",
+        ),
+    )
     mock_client.get_pending_commands.return_value = []
 
     with (
@@ -89,7 +96,8 @@ def test_runner_continues_when_heartbeat_fails(mock_client_class):
             runner.run_agent()
 
     mock_client.send_heartbeat.assert_called_once()
-    mock_client.get_pending_commands.assert_called_once()
+    mock_client.get_pending_commands.assert_not_called()
+    mock_client.close.assert_called_once()
 
 @patch("local_agent.app.runner.stop_process")
 @patch("local_agent.app.runner.AgentAPIClient")
@@ -123,8 +131,12 @@ def test_runner_continues_when_command_result_reporting_fails(mock_client_class)
     }
 
     mock_client.get_pending_commands.return_value = [command]
-    mock_client.report_command_result.side_effect = Exception(
-        "Backend unavailable"
+    mock_client.report_command_result.side_effect = httpx.ConnectError(
+        "Backend unavailable",
+        request=httpx.Request(
+            "POST",
+            "https://backend.example.com/commands/result",
+        ),
     )
 
     with (
@@ -213,3 +225,265 @@ def test_runner_closes_client_when_loop_exits(mock_client_class):
             runner.run_agent()
 
     mock_client.close.assert_called_once()
+
+
+@patch("local_agent.app.runner.stop_process")
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_command_is_not_executed_again_after_reconnection(
+    mock_client_class,
+    mock_stop_process,
+):
+    mock_client = mock_client_class.return_value
+    mock_stop_process.return_value = (
+        True,
+        "Process stopped successfully.",
+    )
+
+    command = {
+        "command_uid": "command-reconnect-123",
+        "command_type": "stop_process",
+        "target_pid": 1234,
+        "target_process_name": "test.exe",
+        "target_create_time": 1000.0,
+    }
+
+    mock_client.get_pending_commands.side_effect = [
+        [command],
+        [],
+    ]
+
+    mock_client.report_capabilities.return_value = {
+        "capabilities": []
+    }
+
+    mock_client.send_heartbeat.return_value = {
+        "status": "online"
+    }
+
+    report_attempts = {"count": 0}
+
+    def report_result(*args, **kwargs):
+        report_attempts["count"] += 1
+
+        if report_attempts["count"] == 1:
+            raise httpx.ConnectError("Backend unavailable")
+
+        return {"status": "succeeded"}
+
+    mock_client.report_command_result.side_effect = report_result
+
+    clock = {"now": 1000.0}
+
+    def advance_time(_seconds):
+        clock["now"] += 1.0
+
+        if report_attempts["count"] >= 2:
+            raise StopRunnerLoop()
+
+    with (
+        patch.object(
+            runner,
+            "collect_system_metrics",
+            return_value={},
+        ),
+        patch.object(
+            runner,
+            "collect_process_snapshot",
+            return_value=[],
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_HEARTBEAT_INTERVAL_SECONDS",
+            10000,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_METRIC_INTERVAL_SECONDS",
+            10000,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_PROCESS_INTERVAL_SECONDS",
+            10000,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_COMMAND_POLL_INTERVAL_SECONDS",
+            1,
+        ),
+        patch.object(
+            runner.time,
+            "monotonic",
+            side_effect=lambda: clock["now"],
+        ),
+        patch.object(
+            runner.time,
+            "sleep",
+            side_effect=advance_time,
+        ),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    mock_stop_process.assert_called_once_with(command)
+
+    assert mock_client.report_command_result.call_count == 2
+    assert mock_client.send_heartbeat.call_count == 1
+    assert mock_client.report_capabilities.call_count == 2
+    assert mock_client.get_pending_commands.call_count == 2
+
+    mock_client.close.assert_called_once()
+
+
+@patch("local_agent.app.runner.evaluate_process_health")
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_latest_metrics_and_processes_are_submitted_after_reconnection(
+    mock_client_class,
+    mock_evaluate_health,
+):
+    mock_client = mock_client_class.return_value
+
+    mock_client.report_capabilities.side_effect = [
+        httpx.ConnectError("Backend unavailable"),
+        {"capabilities": []},
+    ]
+
+    mock_client.send_heartbeat.return_value = {"status": "online"}
+    mock_client.submit_metrics.return_value = {"id": 100}
+    mock_client.submit_process_snapshot.return_value = {
+        "process_count": 1,
+        "snapshot_uid": "snapshot-100",
+    }
+
+    metrics_samples = [
+        {"memory_total": 4096, "sample": 1},
+        {"memory_total": 4096, "sample": 2},
+        {"memory_total": 4096, "sample": 3},
+    ]
+
+    process_samples = [
+        [{"pid": 101, "name": "process-1"}],
+        [{"pid": 102, "name": "process-2"}],
+        [{"pid": 103, "name": "process-3"}],
+    ]
+
+    mock_evaluate_health.return_value = [
+        {"health_status": "healthy", "reasons": []}
+    ]
+
+    clock = {"now": 1000.0}
+    metrics_index = {"value": 0}
+    process_index = {"value": 0}
+
+    def collect_metrics():
+        result = metrics_samples[metrics_index["value"]]
+        metrics_index["value"] += 1
+        return result
+
+    def collect_processes():
+        result = process_samples[process_index["value"]]
+        process_index["value"] += 1
+        return result
+
+    def advance_time(_seconds):
+        clock["now"] += 1.0
+
+        if (
+            mock_client.submit_metrics.called
+            and mock_client.submit_process_snapshot.called
+        ):
+            raise StopRunnerLoop()
+
+    with (
+        patch.object(
+            runner,
+            "collect_system_metrics",
+            side_effect=collect_metrics,
+        ),
+        patch.object(
+            runner,
+            "collect_process_snapshot",
+            side_effect=collect_processes,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_HEARTBEAT_INTERVAL_SECONDS",
+            10000,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_METRIC_INTERVAL_SECONDS",
+            1,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_PROCESS_INTERVAL_SECONDS",
+            1,
+        ),
+        patch.object(
+            runner.settings,
+            "AGENT_COMMAND_POLL_INTERVAL_SECONDS",
+            10000,
+        ),
+        patch.object(
+            runner.time,
+            "monotonic",
+            side_effect=lambda: clock["now"],
+        ),
+        patch.object(
+            runner.time,
+            "sleep",
+            side_effect=advance_time,
+        ),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    assert metrics_index["value"] == 3
+    assert process_index["value"] == 3
+
+    mock_client.send_heartbeat.assert_called_once()
+    assert mock_client.report_capabilities.call_count == 2
+
+    mock_client.submit_metrics.assert_called_once_with(
+        metrics_samples[-1]
+    )
+
+    submitted_processes = (
+        mock_client.submit_process_snapshot.call_args.args[0]
+    )
+
+    assert submitted_processes[0]["pid"] == 103
+    assert submitted_processes[0]["health_status"] == "healthy"
+
+    mock_client.close.assert_called_once()
+
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_runner_stops_on_non_retryable_backend_error(
+    mock_client_class,
+):
+    mock_client = mock_client_class.return_value
+
+    request = httpx.Request(
+        "POST",
+        "https://backend.example.com/agents/capabilities",
+    )
+    response = httpx.Response(401, request=request)
+
+    mock_client.report_capabilities.side_effect = (
+        httpx.HTTPStatusError(
+            "401 Unauthorized",
+            request=request,
+            response=response,
+        )
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="non-retryable backend error",
+    ):
+        runner.run_agent()
+
+    mock_client.report_capabilities.assert_called_once()
+    mock_client.close.assert_called_once()
+    mock_client.send_heartbeat.assert_not_called()

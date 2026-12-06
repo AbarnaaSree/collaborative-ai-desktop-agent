@@ -4,10 +4,11 @@ import time
 
 from local_agent.app.api_client import AgentAPIClient
 from local_agent.app.config import settings
+from local_agent.app.reconnect import ReconnectController
 from local_agent.app.system_monitor import collect_system_metrics
-from local_agent.monitoring.process_monitor import collect_process_snapshot
 from local_agent.execution.process_executor import stop_process
 from local_agent.monitoring.health_monitor import evaluate_process_health
+from local_agent.monitoring.process_monitor import collect_process_snapshot
 
 logging.basicConfig(
     level=logging.INFO,
@@ -18,9 +19,10 @@ logger = logging.getLogger(__name__)
 
 
 def run_agent():
-    """Run continuous desktop monitoring and backend communication."""
+    """Run continuous desktop monitoring with backend reconnection."""
 
     client = AgentAPIClient()
+    reconnect = ReconnectController()
 
     try:
         heartbeat_interval = settings.AGENT_HEARTBEAT_INTERVAL_SECONDS
@@ -37,53 +39,112 @@ def run_agent():
             {"capability_key": "agent_heartbeat", "version": "1.0.0"},
         ]
 
+        connected = True
+
         last_heartbeat = 0.0
         last_metrics = 0.0
         last_process = 0.0
         last_command_poll = 0.0
         last_capability_report = -capability_report_interval
 
+        latest_metrics = None
+        latest_processes = None
+
+        metrics_pending = False
+        processes_pending = False
+
+        pending_command_results = []
+
         logger.info("Starting desktop agent: %s", settings.AGENT_NAME)
+
+
+        def handle_backend_failure(error, operation):
+            """Enter recovery mode and schedule retry after backend failure."""
+
+            nonlocal connected
+
+            if not reconnect.is_retryable(error):
+                logger.critical(
+                    "%s failed with a non-retryable backend error. "
+                    "Stopping agent: %s",
+                    operation,
+                    error,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+                raise RuntimeError(
+                    f"Agent stopped because {operation} encountered "
+                    "a non-retryable backend error"
+                ) from error
+
+            was_connected = connected
+            connected = False
+
+            delay = reconnect.schedule_retry(time.monotonic())
+
+            if was_connected:
+                logger.warning(
+                    "Backend connection lost | Operation: %s | "
+                    "Next retry in %s seconds",
+                    operation,
+                    delay,
+                )
+            else:
+                logger.warning(
+                    "Reconnection attempt failed | Operation: %s | "
+                    "Next retry in %s seconds",
+                    operation,
+                    delay,
+                )
+
+            return True
+
+
+        def flush_command_results():
+            """Report queued results without executing commands again."""
+
+            nonlocal connected
+
+            while pending_command_results and connected:
+                result = pending_command_results[0]
+
+                try:
+                    client.report_command_result(
+                        result["command_uid"],
+                        result["status"],
+                        result["result_message"],
+                    )
+
+                    logger.info(
+                        "Command result reported | ID: %s | Status: %s",
+                        result["command_uid"],
+                        result["status"],
+                    )
+
+                    pending_command_results.pop(0)
+
+                except Exception as exc:
+                    handle_backend_failure(
+                        exc,
+                        "Command result reporting",
+                    )
+                    return
 
         while True:
             current_time = time.monotonic()
 
-            if current_time - last_capability_report >= capability_report_interval:
-                try:
-                    response = client.report_capabilities(capabilities)
-
-                    logger.info(
-                        "Capabilities reported successfully | Count: %s",
-                        len(response["capabilities"]),
-                    )
-                except Exception:
-                    logger.exception("Capability reporting failed")
-
-                last_capability_report = time.monotonic()
-
-            if current_time - last_heartbeat >= heartbeat_interval:
-                try:
-                    response = client.send_heartbeat()
-                    logger.info(
-                        "Heartbeat successful | Status: %s",
-                        response["status"],
-                    )
-                except Exception:
-                    logger.exception("Heartbeat request failed")
-
-                last_heartbeat = current_time
+            # -------------------------------------------------
+            # Local monitoring continues even when disconnected
+            # -------------------------------------------------
 
             if current_time - last_metrics >= metrics_interval:
                 try:
-                    metrics = collect_system_metrics()
-                    response = client.submit_metrics(metrics)
+                    latest_metrics = collect_system_metrics()
+                    metrics_pending = True
 
-                    logger.info(
-                        "Metrics submitted | Record ID: %s",
-                        response["id"],
-                    )
+                    logger.info("Local system metrics collected")
+
                 except Exception:
-                    logger.exception("Metrics submission failed")
+                    logger.exception("Local metrics collection failed")
 
                 last_metrics = time.monotonic()
 
@@ -92,7 +153,12 @@ def run_agent():
                     processes = collect_process_snapshot()
 
                     if processes:
-                        metrics = collect_system_metrics()
+                        metrics = (
+                            latest_metrics
+                            if latest_metrics is not None
+                            else collect_system_metrics()
+                        )
+
                         health_results = evaluate_process_health(
                             processes,
                             total_memory_bytes=metrics["memory_total"],
@@ -104,28 +170,175 @@ def run_agent():
                                 "health_status": health["health_status"],
                                 "health_reasons": health["reasons"],
                             }
-                            for process, health in zip(processes, health_results)
+                            for process, health in zip(
+                                processes,
+                                health_results,
+                            )
                         ]
 
-                    if processes:
-                        response = client.submit_process_snapshot(processes)
+                    latest_processes = processes
+                    processes_pending = bool(processes)
 
-                        logger.info(
-                            "Process snapshot submitted | Count: %s | Snapshot: %s",
-                            response["process_count"],
-                            response["snapshot_uid"],
-                        )
-                    else:
-                        logger.warning(
-                            "No accessible processes found in snapshot"
-                        )
+                    logger.info(
+                        "Local process snapshot collected | Count: %s",
+                        len(processes),
+                    )
 
                 except Exception:
-                    logger.exception("Process snapshot submission failed")
+                    logger.exception("Local process collection failed")
 
                 last_process = time.monotonic()
 
-            if current_time - last_command_poll >= command_poll_interval:
+            # -------------------------------------------------
+            # Recovery mode: heartbeat is the connectivity probe
+            # -------------------------------------------------
+
+            if not connected:
+                if reconnect.is_retry_due(time.monotonic()):
+                    try:
+                        response = client.send_heartbeat()
+
+                        connected = True
+                        reconnect.reset()
+
+                        last_heartbeat = time.monotonic()
+                        last_capability_report = (
+                            -capability_report_interval
+                        )
+
+                        if latest_metrics is not None:
+                            metrics_pending = True
+
+                        if latest_processes:
+                            processes_pending = True
+
+                        logger.info(
+                            "Backend connection restored | Status: %s",
+                            response["status"],
+                        )
+
+                    except Exception as exc:
+                        if not handle_backend_failure(
+                            exc,
+                            "Reconnection heartbeat",
+                        ):
+                            raise RuntimeError(
+                                "Backend reconnection failed due to "
+                                "a non-retryable error"
+                            ) from exc
+
+                time.sleep(1)
+                continue
+
+            # -------------------------------------------------
+            # Normal backend communication
+            # -------------------------------------------------
+
+            if current_time - last_capability_report >= (
+                capability_report_interval
+            ):
+                try:
+                    response = client.report_capabilities(capabilities)
+
+                    logger.info(
+                        "Capabilities reported successfully | Count: %s",
+                        len(response["capabilities"]),
+                    )
+
+                except Exception as exc:
+                    handle_backend_failure(
+                        exc,
+                        "Capability reporting",
+                    )
+
+                last_capability_report = time.monotonic()
+
+                if not connected:
+                    time.sleep(1)
+                    continue
+
+            if current_time - last_heartbeat >= heartbeat_interval:
+                try:
+                    response = client.send_heartbeat()
+
+                    logger.info(
+                        "Heartbeat successful | Status: %s",
+                        response["status"],
+                    )
+
+                except Exception as exc:
+                    handle_backend_failure(exc, "Heartbeat")
+
+                last_heartbeat = time.monotonic()
+
+                if not connected:
+                    time.sleep(1)
+                    continue
+
+            # Report command results before sending new commands.
+
+            flush_command_results()
+
+            if not connected:
+                time.sleep(1)
+                continue
+
+            # Submit the latest collected metrics.
+
+            if metrics_pending and latest_metrics is not None:
+                try:
+                    response = client.submit_metrics(latest_metrics)
+
+                    logger.info(
+                        "Metrics submitted | Record ID: %s",
+                        response["id"],
+                    )
+
+                    metrics_pending = False
+
+                except Exception as exc:
+                    handle_backend_failure(exc, "Metrics submission")
+
+                if not connected:
+                    time.sleep(1)
+                    continue
+
+            # Submit the latest collected process snapshot.
+
+            if processes_pending and latest_processes:
+                try:
+                    response = client.submit_process_snapshot(
+                        latest_processes
+                    )
+
+                    logger.info(
+                        "Process snapshot submitted | Count: %s | "
+                        "Snapshot: %s",
+                        response["process_count"],
+                        response["snapshot_uid"],
+                    )
+
+                    processes_pending = False
+
+                except Exception as exc:
+                    handle_backend_failure(
+                        exc,
+                        "Process snapshot submission",
+                    )
+
+                if not connected:
+                    time.sleep(1)
+                    continue
+
+            # -------------------------------------------------
+            # Command polling and execution
+            # -------------------------------------------------
+
+            if (
+                not pending_command_results
+                and current_time - last_command_poll
+                >= command_poll_interval
+            ):
                 try:
                     commands = client.get_pending_commands()
 
@@ -149,31 +362,25 @@ def run_agent():
                                 "Command execution failed | Command: %s",
                                 command_uid,
                             )
+
                             status = "failed"
                             message = str(exc)
 
-                        try:
-                            client.report_command_result(
-                                command_uid,
-                                status,
-                                message,
-                            )
+                        pending_command_results.append(
+                            {
+                                "command_uid": command_uid,
+                                "status": status,
+                                "result_message": message,
+                            }
+                        )
 
-                            logger.info(
-                                "Command completed | ID: %s | Status: %s | Result: %s",
-                                command_uid,
-                                status,
-                                message,
-                            )
+                    flush_command_results()
 
-                        except Exception:
-                            logger.exception(
-                                "Failed to report command result | Command: %s",
-                                command_uid,
-                            )
+                except Exception as exc:
+                    handle_backend_failure(exc, "Command polling")
 
-                except Exception:
-                    logger.exception("Command polling failed")
+                if connected:
+                    flush_command_results()
 
                 last_command_poll = time.monotonic()
 

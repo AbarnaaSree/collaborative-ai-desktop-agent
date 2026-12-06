@@ -20,6 +20,9 @@ class AgentSettings(BaseSettings):
     AGENT_HEALTH_MEMORY_THRESHOLD_PERCENT: float = 20.0
     AGENT_COMMAND_POLL_INTERVAL_SECONDS: int = 5
     AGENT_REQUEST_TIMEOUT_SECONDS: int = 15
+    AGENT_RECONNECT_INITIAL_DELAY_SECONDS: int = 2
+    AGENT_RECONNECT_MAX_DELAY_SECONDS: int = 60
+    AGENT_RECONNECT_MULTIPLIER: int = 2
 
     model_config = SettingsConfigDict(
         env_file=LOCAL_AGENT_DIR / ".env",
