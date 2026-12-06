@@ -150,3 +150,66 @@ def remove_team_member(
 
     db.delete(membership)
     db.commit()
+
+
+def normalize_team_role(role: str) -> str:
+    """Map the legacy member role to controller permissions."""
+
+    return "controller" if role == "member" else role
+
+
+def get_team_role(
+    db: Session,
+    team_id: int,
+    user_id: int,
+) -> str | None:
+    """Return the user's normalized role in a team."""
+
+    membership = get_team_membership(db, team_id, user_id)
+
+    if membership is None:
+        return None
+
+    return normalize_team_role(membership.role)
+
+
+def can_view_team_resource(
+    db: Session,
+    team_id: int,
+    user_id: int,
+) -> bool:
+    """Check whether a user can view team resources."""
+
+    return get_team_role(db, team_id, user_id) in {
+        "owner",
+        "admin",
+        "controller",
+        "viewer",
+    }
+
+
+def can_control_team_resource(
+    db: Session,
+    team_id: int,
+    user_id: int,
+) -> bool:
+    """Check whether a user can control team resources."""
+
+    return get_team_role(db, team_id, user_id) in {
+        "owner",
+        "admin",
+        "controller",
+    }
+
+
+def can_manage_team_members(
+    db: Session,
+    team_id: int,
+    user_id: int,
+) -> bool:
+    """Check whether a user can manage team membership."""
+
+    return get_team_role(db, team_id, user_id) in {
+        "owner",
+        "admin",
+    }

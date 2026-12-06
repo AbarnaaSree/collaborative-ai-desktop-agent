@@ -3,7 +3,20 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-TeamRole = Literal["owner", "admin", "member"]
+TeamRole = Literal["owner", "admin", "controller", "viewer", "member"]
+
+
+class TeamMemberAddRequest(BaseModel):
+    """Request schema for adding a user to a team."""
+
+    user_id: int = Field(gt=0)
+    role: Literal["admin", "controller", "viewer", "member"] = "member"
+
+
+class TeamMemberRoleUpdateRequest(BaseModel):
+    """Request schema for updating a team member's role."""
+
+    role: Literal["admin", "controller", "viewer", "member"]
 
 
 class TeamCreateRequest(BaseModel):

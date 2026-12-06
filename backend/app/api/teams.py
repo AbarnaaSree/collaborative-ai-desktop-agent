@@ -10,11 +10,15 @@ from app.schemas.team import (
     TeamResponse,
 )
 from app.services.team_service import (
+    add_team_member,
+    can_manage_team_members,
     create_team,
     get_team_members,
+    get_team_membership,
     get_user_teams,
+    remove_team_member,
+    update_team_member_role,
 )
-
 router = APIRouter(
     prefix="/teams",
     tags=["Teams"],
@@ -113,13 +117,13 @@ def require_team_manager(
         user_id,
     )
 
-    if not membership or membership.role not in ("owner", "admin"):
+    if not can_manage_team_members(db, team_id, user_id):
         raise HTTPException(
             status_code=403,
             detail="You do not have permission to manage this team",
         )
 
-    return team, membership.role
+    return team, get_team_membership(db, team_id, user_id).role
 
 
 @router.post("/{team_id}/members", status_code=201)
@@ -137,10 +141,10 @@ def add_member_to_team(
         current_user.id,
     )
 
-    if manager_role == "admin" and member_data.role != "member":
+    if manager_role == "admin" and member_data.role == "admin":
         raise HTTPException(
             status_code=403,
-            detail="Admins can only add members with the member role",
+            detail="Admins cannot add other admins",
         )
 
     try:
@@ -232,10 +236,10 @@ def remove_member_from_team(
             detail="Team member not found",
         )
 
-    if manager_role == "admin" and target_membership.role != "member":
+    if manager_role == "admin" and target_membership.role == "admin":
         raise HTTPException(
             status_code=403,
-            detail="Admins can only remove ordinary members",
+            detail="Admins cannot remove other admins",
         )
 
     try:

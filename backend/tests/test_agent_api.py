@@ -2086,6 +2086,15 @@ def test_dashboard_team_member_can_view_shared_agent_api(client):
         client,
         "dashboard-outsider@example.com",
     )
+    controller_token, controller_id = register_and_login(
+        client,
+        "dashboard-controller@example.com",
+    )
+
+    viewer_token, viewer_id = register_and_login(
+        client,
+        "dashboard-viewer@example.com",
+    )
 
     team_id = create_team_membership(
         creator_id=owner_id,
@@ -2098,13 +2107,23 @@ def test_dashboard_team_member_can_view_shared_agent_api(client):
     db = next(db_generator)
 
     try:
-        db.add(
+        db.add_all([
             TeamMember(
                 team_id=team_id,
                 user_id=member_id,
                 role="member",
-            )
-        )
+            ),
+            TeamMember(
+                team_id=team_id,
+                user_id=controller_id,
+                role="controller",
+            ),
+            TeamMember(
+                team_id=team_id,
+                user_id=viewer_id,
+                role="viewer",
+            ),
+        ])
         db.commit()
     finally:
         db_generator.close()
@@ -2136,6 +2155,17 @@ def test_dashboard_team_member_can_view_shared_agent_api(client):
         agent["id"] == agent_id
         for agent in member_response.json()
     )
+    # Viewer should also see the shared agent.
+    viewer_response = client.get(
+        "/api/v1/dashboard/agents",
+        headers={"Authorization": f"Bearer {viewer_token}"},
+    )
+
+    assert viewer_response.status_code == 200
+    assert any(
+        agent["id"] == agent_id
+        for agent in viewer_response.json()
+    )
 
     # Outsider should not see the shared agent.
     outsider_response = client.get(
@@ -2160,6 +2190,18 @@ def test_dashboard_team_member_can_view_shared_agent_api(client):
     )
 
     assert member_stop_response.status_code == 202
+    # Controller can stop a process on the shared agent.
+    controller_stop_response = client.post(
+        f"/api/v1/agents/{agent_id}/commands/stop-process",
+        headers={"Authorization": f"Bearer {controller_token}"},
+        json={
+            "pid": 4322,
+            "create_time": 123456.0,
+            "process_name": "controller-test.exe",
+        },
+    )
+
+    assert controller_stop_response.status_code == 202
 
     # Outsider cannot stop a process on the shared agent.
     outsider_stop_response = client.post(
@@ -2173,6 +2215,18 @@ def test_dashboard_team_member_can_view_shared_agent_api(client):
     )
 
     assert outsider_stop_response.status_code == 404
+    # Viewer cannot stop a process on the shared agent.
+    viewer_stop_response = client.post(
+        f"/api/v1/agents/{agent_id}/commands/stop-process",
+        headers={"Authorization": f"Bearer {viewer_token}"},
+        json={
+            "pid": 4323,
+            "create_time": 123456.0,
+            "process_name": "viewer-test.exe",
+        },
+    )
+
+    assert viewer_stop_response.status_code == 404
 
 
 def test_user_can_create_and_list_team(client):

@@ -3,7 +3,8 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Agent, AgentCommand, TeamMember
+from app.models import Agent, AgentCommand
+from app.services.team_service import can_control_team_resource
 
 
 def create_stop_process_command(
@@ -21,19 +22,16 @@ def create_stop_process_command(
     if agent is None:
         return None
 
-    # The agent owner is always authorized.
-    authorized = agent.registered_by == requested_by_user_id
-
-    # Team members may control agents assigned to their team.
-    if not authorized and agent.team_id is not None:
-        membership = db.scalar(
-            select(TeamMember).where(
-                TeamMember.team_id == agent.team_id,
-                TeamMember.user_id == requested_by_user_id,
-            )
+    # Personal agents can only be controlled by their registrant.
+    if agent.team_id is None:
+        authorized = agent.registered_by == requested_by_user_id
+    else:
+        # Shared agents follow team role permissions.
+        authorized = can_control_team_resource(
+            db=db,
+            team_id=agent.team_id,
+            user_id=requested_by_user_id,
         )
-        authorized = membership is not None
-
     if not authorized:
         return None
 
