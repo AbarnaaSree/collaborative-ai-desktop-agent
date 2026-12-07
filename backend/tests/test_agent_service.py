@@ -30,6 +30,8 @@ from app.services.agent_access_service import (
     can_view_agent,
     can_control_agent,
 )
+from app.services.activity_log_service import create_activity_log
+
 @pytest.fixture
 def db_session():
     """Create an isolated in-memory database for each test."""
@@ -556,3 +558,86 @@ def test_unshared_outsider_has_no_access(db_session):
     assert get_agent_access_level(db_session, agent, outsider.id) == "none"
     assert not can_view_agent(db_session, agent, outsider.id)
     assert not can_control_agent(db_session, agent, outsider.id)
+
+def test_agent_notifications_reach_only_authorized_users(db_session):
+    owner = create_test_user(db_session, "notify-owner@example.com")
+    viewer = create_test_user(db_session, "notify-viewer@example.com")
+    controller = create_test_user(db_session, "notify-controller@example.com")
+    shared_user = create_test_user(db_session, "notify-shared@example.com")
+    outsider = create_test_user(db_session, "notify-outsider@example.com")
+
+    team = Team(
+        name="Notification Team",
+        description="Notification access test",
+        created_by=owner.id,
+    )
+    db_session.add(team)
+    db_session.commit()
+    db_session.refresh(team)
+
+    memberships = [
+        TeamMember(
+            team_id=team.id,
+            user_id=owner.id,
+            role="owner",
+        ),
+        TeamMember(
+            team_id=team.id,
+            user_id=viewer.id,
+            role="viewer",
+        ),
+        TeamMember(
+            team_id=team.id,
+            user_id=controller.id,
+            role="member",
+        ),
+    ]
+
+    db_session.add_all(memberships)
+    db_session.commit()
+
+    agent = create_test_agent(
+        db_session,
+        owner,
+        team_id=team.id,
+    )
+
+    db_session.add(
+        AgentShare(
+            agent_id=agent.id,
+            shared_with_user_id=shared_user.id,
+            granted_by_user_id=owner.id,
+            permission="view",
+        )
+    )
+    db_session.commit()
+
+    create_activity_log(
+        db=db_session,
+        agent_id=agent.id,
+        event_type="resource_threshold_warning",
+        message="CPU usage exceeded the threshold",
+    )
+
+    notifications = (
+        db_session.query(Notification)
+        .filter_by(
+            agent_id=agent.id,
+            event_type="resource_threshold_warning",
+        )
+        .all()
+    )
+
+    recipient_ids = [item.user_id for item in notifications]
+
+    expected_ids = {
+        owner.id,
+        viewer.id,
+        controller.id,
+        shared_user.id,
+    }
+
+    assert len(recipient_ids) == 4
+    assert set(recipient_ids) == expected_ids
+    assert len(recipient_ids) == len(set(recipient_ids))
+    assert outsider.id not in recipient_ids

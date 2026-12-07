@@ -4,7 +4,10 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.notification import Notification
-
+from app.models.agent import Agent
+from app.models.agent_share import AgentShare
+from app.models.team import TeamMember
+from app.services.agent_access_service import can_view_agent
 
 def create_notification(
     db: Session,
@@ -119,3 +122,53 @@ def mark_all_notifications_as_read(
     db.commit()
 
     return result.rowcount or 0
+
+def notify_agent_viewers(
+    db: Session,
+    agent: Agent,
+    event_type: str,
+    title: str,
+    message: str,
+) -> list[Notification]:
+    """Notify the owner and all users authorized to view an agent."""
+
+    recipient_ids = {agent.registered_by}
+
+    # Include members of the agent's team.
+    if agent.team_id is not None:
+        team_user_ids = db.scalars(
+            select(TeamMember.user_id).where(
+                TeamMember.team_id == agent.team_id
+            )
+        ).all()
+
+        recipient_ids.update(team_user_ids)
+
+    # Include individually shared users.
+    shared_user_ids = db.scalars(
+        select(AgentShare.shared_with_user_id).where(
+            AgentShare.agent_id == agent.id
+        )
+    ).all()
+
+    recipient_ids.update(shared_user_ids)
+
+    notifications = []
+
+    for user_id in recipient_ids:
+        if not can_view_agent(db, agent, user_id):
+            continue
+
+        notification = create_notification(
+            db=db,
+            user_id=user_id,
+            agent_id=agent.id,
+            event_type=event_type,
+            title=title,
+            message=message,
+            commit=False,
+        )
+
+        notifications.append(notification)
+
+    return notifications

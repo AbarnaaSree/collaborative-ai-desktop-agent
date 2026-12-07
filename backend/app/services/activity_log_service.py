@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.models.activity_log import ActivityLog
 from app.models.agent import Agent
 
-from app.services.notification_service import create_notification
+from app.services.notification_service import notify_agent_viewers
 
 
 NOTIFICATION_EVENTS = {
@@ -40,14 +40,12 @@ def create_activity_log(
         agent = db.get(Agent, agent_id)
 
         if agent is not None:
-            create_notification(
+            notify_agent_viewers(
                 db=db,
-                user_id=agent.registered_by,
-                agent_id=agent.id,
+                agent=agent,
                 event_type=event_type,
                 title=notification_title,
                 message=message,
-                commit=False,
             )
 
     db.commit()
