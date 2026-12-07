@@ -21,6 +21,7 @@ from app.api.ai_chat import router as ai_chat_router
 from app.api.approvals import router as approvals_router
 from app.core.database import SessionLocal
 from app.services.capability_registry_service import seed_capabilities
+from app.api.notifications import router as notifications_router
 
 async def recover_running_sessions_once():
     """Attempt to recover all currently running sessions."""
@@ -124,6 +125,11 @@ app.include_router(
 
 app.include_router(
     website_monitor_router,
+    prefix="/api/v1",
+)
+
+app.include_router(
+    notifications_router,
     prefix="/api/v1",
 )
 

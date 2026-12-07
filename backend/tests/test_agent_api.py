@@ -379,6 +379,22 @@ def test_agent_heartbeat_success_api(client):
     )
 
     assert restored_count == 1
+    notification_response = client.get(
+        "/api/v1/notifications",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+
+    assert notification_response.status_code == 200
+
+    reconnect_notifications = [
+        notification
+        for notification in notification_response.json()
+        if notification["event_type"] == "agent_connection_restored"
+        and notification["agent_id"] == agent_id
+    ]
+
+    assert len(reconnect_notifications) == 1
+    assert reconnect_notifications[0]["user_id"] == _
 
     # A normal repeated heartbeat must not create another reconnect alert.
     repeated_heartbeat = client.post(
@@ -1151,7 +1167,7 @@ def test_submit_agent_process_snapshot_api(client):
 def test_process_health_transitions_create_activity_once(client):
     """Health changes create alerts, but repeated states do not."""
 
-    user_token, _ = register_and_login(
+    user_token, owner_id = register_and_login(
         client,
         "healthtransitions@example.com",
     )
@@ -1242,6 +1258,40 @@ def test_process_health_transitions_create_activity_once(client):
     assert event_types.count("process_health_warning") == 1
     assert event_types.count("process_health_critical") == 1
     assert event_types.count("process_health_recovered") == 1
+    notification_response = client.get(
+        "/api/v1/notifications",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+
+    assert notification_response.status_code == 200
+
+    notifications = [
+        notification
+        for notification in notification_response.json()
+        if notification["agent_id"] == agent_id
+    ]
+
+    health_notifications = [
+        notification
+        for notification in notifications
+        if notification["event_type"].startswith("process_health_")
+    ]
+
+    assert len(health_notifications) == 3
+
+    assert {
+        notification["event_type"]
+        for notification in health_notifications
+    } == {
+        "process_health_warning",
+        "process_health_critical",
+        "process_health_recovered",
+    }
+
+    assert all(
+        notification["user_id"] == owner_id
+        for notification in health_notifications
+    )
 
 def test_submit_agent_process_snapshot_without_authentication(client):
     """Reject process snapshot submissions without agent authentication."""
@@ -2096,7 +2146,7 @@ def test_metrics_activity_is_throttled(client):
 def test_cpu_threshold_alerts_only_on_transition(client):
     """Create one CPU warning and one recovery alert without duplicates."""
 
-    user_token, _ = register_and_login(
+    user_token, owner_id = register_and_login(
         client,
         "cpu-alert@example.com",
     )
@@ -2184,6 +2234,38 @@ def test_cpu_threshold_alerts_only_on_transition(client):
 
     assert len(cpu_warning_activities) == 1
     assert len(cpu_recovery_activities) == 1
+    notification_response = client.get(
+        "/api/v1/notifications",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+
+    assert notification_response.status_code == 200
+
+    notifications = notification_response.json()
+
+    cpu_notifications = [
+        notification
+        for notification in notifications
+        if notification["agent_id"] == agent_id
+        and "CPU" in notification["message"]
+    ]
+
+    assert len(cpu_notifications) == 2
+
+    event_types = {
+        notification["event_type"]
+        for notification in cpu_notifications
+    }
+
+    assert event_types == {
+        "resource_threshold_warning",
+        "resource_threshold_recovered",
+    }
+
+    assert all(
+        notification["user_id"] == owner_id
+        for notification in cpu_notifications
+    )
 
 def test_memory_and_disk_threshold_alerts_only_on_transition(client):
     """Create memory and disk alerts only when their status changes."""

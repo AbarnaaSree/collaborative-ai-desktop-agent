@@ -3,6 +3,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from app.models.notification import Notification
 
 from app.core.database import Base
 from app.core.security import verify_agent_token
@@ -328,6 +329,18 @@ def test_mark_stale_agents_offline(db_session):
     )
 
     assert lost_activities == 1
+    # Verify the agent owner receives one offline notification.
+    offline_notifications = (
+        db_session.query(Notification)
+        .filter_by(
+            user_id=user.id,
+            agent_id=stale_agent.id,
+            event_type="agent_connection_lost",
+        )
+        .count()
+    )
+
+    assert offline_notifications == 1
 
     # Run the offline monitor again.
     # Already-offline agents should not generate duplicate alerts.
@@ -345,6 +358,18 @@ def test_mark_stale_agents_offline(db_session):
     )
 
     assert lost_activities_after_second_run == 1
+    # Repeated offline checks must not create duplicate notifications.
+    offline_notifications_after_second_run = (
+        db_session.query(Notification)
+        .filter_by(
+            user_id=user.id,
+            agent_id=stale_agent.id,
+            event_type="agent_connection_lost",
+        )
+        .count()
+    )
+
+    assert offline_notifications_after_second_run == 1
 
 def test_get_user_agents_includes_team_agents_for_members(db_session):
     """Team members can see shared agents, but outsiders cannot."""

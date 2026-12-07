@@ -17,6 +17,7 @@ from app.models.website_monitor_incident import WebsiteMonitorIncident
 from app.models.agent_share import AgentShare
 from app.models.approval_request import ApprovalRequest
 from app.models.session_log import SessionLog
+from app.models.notification import Notification
 __all__ = [
     "User",
     "Team",
@@ -37,4 +38,5 @@ __all__ = [
     "AgentShare",
     "ApprovalRequest",
     "SessionLog",
+    "Notification",
 ]
