@@ -163,3 +163,65 @@ def report_agent_capabilities(
     except Exception:
         db.rollback()
         raise
+
+
+def list_agent_capabilities(
+    db: Session,
+    agent_id: int,
+) -> list[dict]:
+    """Return capability assignments and definitions for an agent."""
+
+    results = (
+        db.query(
+            AgentCapabilityAssignment,
+            AgentCapability,
+        )
+        .join(
+            AgentCapability,
+            AgentCapability.id
+            == AgentCapabilityAssignment.capability_id,
+        )
+        .filter(
+            AgentCapabilityAssignment.agent_id == agent_id,
+        )
+        .order_by(AgentCapability.name)
+        .all()
+    )
+
+    return [
+        {
+            "capability_id": capability.id,
+            "capability_key": capability.capability_key,
+            "name": capability.name,
+            "description": capability.description,
+            "category": capability.category,
+            "version": assignment.version,
+            "is_enabled": assignment.is_enabled,
+            "last_reported_at": assignment.last_reported_at,
+        }
+        for assignment, capability in results
+    ]
+
+
+def agent_has_capability(
+    db: Session,
+    agent_id: int,
+    capability_key: str,
+) -> bool:
+    """Check whether an agent has an active, enabled capability."""
+
+    return (
+        db.query(AgentCapabilityAssignment)
+        .join(
+            AgentCapability,
+            AgentCapability.id == AgentCapabilityAssignment.capability_id,
+        )
+        .filter(
+            AgentCapabilityAssignment.agent_id == agent_id,
+            AgentCapabilityAssignment.is_enabled.is_(True),
+            AgentCapability.capability_key == capability_key,
+            AgentCapability.is_active.is_(True),
+        )
+        .first()
+        is not None
+    )

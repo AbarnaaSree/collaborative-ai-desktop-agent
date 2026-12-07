@@ -19,6 +19,8 @@ from app.services.session_runner import (
 from app.services.session_worker_manager import session_worker_manager
 from app.api.ai_chat import router as ai_chat_router
 from app.api.approvals import router as approvals_router
+from app.core.database import SessionLocal
+from app.services.capability_registry_service import seed_capabilities
 
 async def recover_running_sessions_once():
     """Attempt to recover all currently running sessions."""
@@ -56,6 +58,9 @@ async def lifespan(app: FastAPI):
     """Manage background monitoring and session recovery."""
 
     monitor_task = asyncio.create_task(monitor_agents())
+    # Ensure initial agent capabilities exist in the registry.
+    with SessionLocal() as db:
+        seed_capabilities(db)
 
     # Restore running sessions immediately during startup.
     await recover_running_sessions_once()

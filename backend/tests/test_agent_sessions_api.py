@@ -24,7 +24,9 @@ from app.api import agent_sessions as agent_sessions_api
 from app.models import AgentProcessSnapshot
 from app.schemas.agent_process import AgentProcessSnapshotCreate
 from app.services.agent_process_service import store_process_snapshot
-
+from app.models.agent_capability import AgentCapability
+from app.models.agent_capability_assignment import AgentCapabilityAssignment
+from app.services.capability_registry_service import seed_capabilities
 
 def get_test_website_url():
     with socket.socket() as sock:
@@ -107,8 +109,9 @@ def register_and_login_session_user(client, email):
     return login.json()["access_token"]
 
 
+
 def register_session_test_agent(client, user_token):
-    """Register a desktop agent for session tests."""
+    """Register a desktop agent and enable its process snapshot capability."""
 
     response = client.post(
         "/api/v1/agents/register",
@@ -122,7 +125,37 @@ def register_session_test_agent(client, user_token):
     )
 
     assert response.status_code == 201
-    return response.json()["id"]
+    agent_id = response.json()["id"]
+
+    db = client.testing_session_local()
+
+    try:
+        # Ensure capability definitions exist in the test database.
+        seed_capabilities(db)
+
+        capability = (
+            db.query(AgentCapability)
+            .filter(
+                AgentCapability.capability_key == "process_snapshot"
+            )
+            .one()
+        )
+
+        assignment = AgentCapabilityAssignment(
+            agent_id=agent_id,
+            capability_id=capability.id,
+            version="1.0.0",
+            is_enabled=True,
+        )
+
+        db.add(assignment)
+        db.commit()
+
+    finally:
+        db.close()
+
+    return agent_id
+
 
 
 def create_session_test_team(client, owner_email, member_roles):
@@ -3145,6 +3178,30 @@ def test_controller_can_create_session_with_team_agent_api(client):
 
     assert registration.status_code == 201
     agent_id = registration.json()["id"]
+    db = client.testing_session_local()
+
+    try:
+        seed_capabilities(db)
+
+        capability = (
+            db.query(AgentCapability)
+            .filter(
+                AgentCapability.capability_key == "process_snapshot"
+            )
+            .one()
+        )
+
+        db.add(
+            AgentCapabilityAssignment(
+                agent_id=agent_id,
+                capability_id=capability.id,
+                version="1.0.0",
+                is_enabled=True,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
 
     response = client.post(
         "/api/v1/sessions",

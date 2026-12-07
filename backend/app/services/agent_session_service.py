@@ -16,7 +16,7 @@ from app.services.agent_access_service import (
     can_view_agent,
 )
 from app.models.session_log import SessionLog
-
+from app.services.capability_registry_service import agent_has_capability
 
 def create_session(
     db: Session,
@@ -24,6 +24,23 @@ def create_session(
     current_user: User,
 ) -> AgentSession:
     """Create a personal or team-shared task session."""
+    supported_agent_types = {
+        "process_monitor",
+        "website_monitor",
+    }
+
+    if session_data.agent_type not in supported_agent_types:
+        raise ValueError(
+            f"Unsupported agent type: {session_data.agent_type}"
+        )
+
+    if (
+        session_data.agent_type == "process_monitor"
+        and session_data.agent_id is None
+    ):
+        raise ValueError(
+            "Process monitoring requires a desktop agent"
+        )
 
     team_id = None
 
@@ -45,6 +62,16 @@ def create_session(
             raise PermissionError(
                 "You do not have permission to create sessions for this agent"
             )
+        if session_data.agent_type == "process_monitor":
+            if not agent_has_capability(
+                db=db,
+                agent_id=agent.id,
+                capability_key="process_snapshot",
+            ):
+                raise ValueError(
+                    "The selected agent does not have the "
+                    "required process_snapshot capability enabled"
+                )
 
         if agent.team_id is not None:
             if (

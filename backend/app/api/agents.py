@@ -70,7 +70,10 @@ from datetime import datetime, timezone
 from app.schemas.agent_command import AgentCommandResponse
 from app.schemas.agent_command import AgentCommandResultRequest
 from app.schemas.agent_capability import AgentCapabilityReportRequest
-from app.services.capability_registry_service import report_agent_capabilities
+from app.services.capability_registry_service import (
+    report_agent_capabilities,
+    list_agent_capabilities,
+)
 from app.services.activity_log_service import (
     create_activity_log,
     get_latest_activity_by_type,
@@ -79,7 +82,7 @@ from app.services.activity_log_service import (
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import and_, or_
 from uuid import UUID
-
+from app.services.agent_access_service import can_view_agent
 
 router = APIRouter(
     prefix="/agents",
@@ -217,6 +220,43 @@ def report_capabilities(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(error),
         ) from error
+
+
+@router.get(
+    "/{agent_id}/capabilities",
+    status_code=status.HTTP_200_OK,
+)
+def get_agent_capabilities(
+    agent_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve capabilities assigned to an accessible agent."""
+
+    agent = (
+        db.query(Agent)
+        .filter(Agent.id == agent_id)
+        .first()
+    )
+
+    if agent is None or not can_view_agent(
+        db=db,
+        agent=agent,
+        user_id=current_user.id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Agent not found or access denied",
+        )
+
+    return {
+        "agent_id": agent.id,
+        "agent_uid": agent.agent_uid,
+        "capabilities": list_agent_capabilities(
+            db=db,
+            agent_id=agent.id,
+        ),
+    }
 
 @router.post(
     "/heartbeat",
