@@ -6,7 +6,10 @@ from app.services.agent_service import get_user_agents
 from app.services.agent_metric_service import get_agent_metrics
 from app.services.agent_session_service import get_user_sessions
 from app.services.activity_log_service import get_recent_activity
-
+from app.services.notification_service import (
+    get_user_notifications,
+    get_unread_notification_count,
+)
 
 def _format_datetime(value):
     return value.isoformat() if value else None
@@ -123,13 +126,36 @@ def build_user_ai_context(db: Session, current_user: User) -> dict:
             }
             for incident in incident_records
         ]
+    # Include only notifications belonging to the authenticated user.
+    notifications = get_user_notifications(
+        db=db,
+        user_id=current_user.id,
+        limit=10,
+    )
 
+    notification_context = [
+        {
+            "title": notification.title,
+            "message": notification.message[:500],
+            "event_type": notification.event_type,
+            "is_read": notification.is_read,
+            "created_at": _format_datetime(notification.created_at),
+        }
+        for notification in notifications
+    ]
+
+    unread_notification_count = get_unread_notification_count(
+        db=db,
+        user_id=current_user.id,
+    )
     return {
         "agents": agent_context,
         "sessions": session_context,
         "open_website_incidents": incidents,
+        "notifications": notification_context,
         "summary": {
             "total_visible_agents": len(agents),
+            "unread_notifications": unread_notification_count,
             "online_agents": sum(
                 1 for agent in agents if agent.status == "online"
             ),

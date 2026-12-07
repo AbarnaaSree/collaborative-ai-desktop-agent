@@ -16,6 +16,7 @@ from app.models import (
     WebsiteMonitorIncident,
     Team,
     TeamMember,
+    Notification,
 )
 from app.services.ai_context_service import build_user_ai_context
 
@@ -344,3 +345,46 @@ def test_multiple_agents_have_independent_metrics_freshness(db_session):
     }
 
     assert context["summary"]["total_visible_agents"] == 3
+
+def test_context_includes_only_current_users_notifications(db_session):
+    user_one = create_user(db_session, "notify-one@example.com")
+    user_two = create_user(db_session, "notify-two@example.com")
+
+    db_session.add_all([
+        Notification(
+            user_id=user_one.id,
+            event_type="agent_connection_lost",
+            title="Agent Offline",
+            message="Desktop Agent disconnected",
+            is_read=False,
+        ),
+        Notification(
+            user_id=user_one.id,
+            event_type="resource_threshold_warning",
+            title="Resource Alert",
+            message="CPU usage is high",
+            is_read=True,
+        ),
+        Notification(
+            user_id=user_two.id,
+            event_type="agent_connection_lost",
+            title="Private Alert",
+            message="Another user's notification",
+            is_read=False,
+        ),
+    ])
+    db_session.commit()
+
+    context = build_user_ai_context(db_session, user_one)
+
+    assert context["summary"]["unread_notifications"] == 1
+    assert len(context["notifications"]) == 2
+
+    assert {
+        item["title"] for item in context["notifications"]
+    } == {"Agent Offline", "Resource Alert"}
+
+    assert all(
+        item["title"] != "Private Alert"
+        for item in context["notifications"]
+    )
