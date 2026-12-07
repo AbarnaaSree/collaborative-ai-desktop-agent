@@ -77,6 +77,7 @@ from app.services.activity_log_service import (
     get_recent_activity,
 )
 from datetime import datetime, timedelta, timezone
+from sqlalchemy import and_, or_
 from uuid import UUID
 
 
@@ -705,13 +706,25 @@ def get_pending_commands(
     current_agent: Agent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ):
-    """Claim pending commands for the authenticated desktop agent."""
+    """Claim pending commands and reclaim expired agent claims."""
+
+    now = datetime.now(timezone.utc)
+    claim_timeout = now - timedelta(minutes=5)
 
     commands = (
         db.query(AgentCommand)
         .filter(
             AgentCommand.agent_id == current_agent.id,
-            AgentCommand.status == "pending",
+            or_(
+                AgentCommand.status == "pending",
+                and_(
+                    AgentCommand.status == "claimed",
+                    or_(
+                        AgentCommand.claimed_at < claim_timeout,
+                        AgentCommand.claimed_at.is_(None),
+                    ),
+                ),
+            ),
         )
         .order_by(AgentCommand.created_at)
         .with_for_update()
@@ -721,7 +734,7 @@ def get_pending_commands(
 
     for command in commands:
         command.status = "claimed"
-        command.claimed_at = datetime.now(timezone.utc)
+        command.claimed_at = now
 
     db.commit()
 
@@ -740,17 +753,41 @@ def report_command_result(
     current_agent: Agent = Depends(get_current_agent),
     db: Session = Depends(get_db),
 ):
-    """Record the result of a command executed by the desktop agent."""
+    """Record a command result with safe retry handling."""
 
-    command = db.query(AgentCommand).filter(
-        AgentCommand.command_uid == str(command_uid),
-        AgentCommand.agent_id == current_agent.id,
-    ).first()
+    command = (
+        db.query(AgentCommand)
+        .filter(
+            AgentCommand.command_uid == str(command_uid),
+            AgentCommand.agent_id == current_agent.id,
+        )
+        .first()
+    )
 
-    if command is None or command.status != "claimed":
+    if command is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Command not found or not claimed",
+            detail="Command not found",
+        )
+
+    # A previous submission may have succeeded even if its HTTP
+    # acknowledgement never reached the desktop agent.
+    if command.status in {"succeeded", "failed"}:
+        if (
+            command.status == result_data.status
+            and command.result_message == result_data.result_message
+        ):
+            return command
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A different result has already been recorded.",
+        )
+
+    if command.status != "claimed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Command is not currently claimed.",
         )
 
     command.status = result_data.status

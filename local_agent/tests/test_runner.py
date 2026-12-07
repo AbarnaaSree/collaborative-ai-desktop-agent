@@ -4,7 +4,17 @@ import pytest
 import httpx
 
 from local_agent.app import runner
+from local_agent.app.command_result_store import CommandResultStore
 
+@pytest.fixture(autouse=True)
+def isolated_command_store(tmp_path, monkeypatch):
+    database = tmp_path / "test_commands.sqlite3"
+
+    monkeypatch.setattr(
+        runner,
+        "CommandResultStore",
+        lambda: CommandResultStore(database),
+    )
 
 class StopRunnerLoop(Exception):
     """Stop the runner after its first iteration during tests."""

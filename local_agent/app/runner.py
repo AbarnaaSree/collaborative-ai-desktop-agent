@@ -9,6 +9,7 @@ from local_agent.app.system_monitor import collect_system_metrics
 from local_agent.execution.process_executor import stop_process
 from local_agent.monitoring.health_monitor import evaluate_process_health
 from local_agent.monitoring.process_monitor import collect_process_snapshot
+from local_agent.app.command_result_store import CommandResultStore
 
 logging.basicConfig(
     level=logging.INFO,
@@ -53,7 +54,10 @@ def run_agent():
         metrics_pending = False
         processes_pending = False
 
-        pending_command_results = []
+        command_store = CommandResultStore()
+
+        # Recover commands that were executing when the previous agent process stopped.
+        command_store.recover_interrupted_commands()
 
         logger.info("Starting desktop agent: %s", settings.AGENT_NAME)
 
@@ -100,12 +104,17 @@ def run_agent():
 
 
         def flush_command_results():
-            """Report queued results without executing commands again."""
+            """Report persisted results and remove them after acknowledgement."""
 
             nonlocal connected
 
-            while pending_command_results and connected:
-                result = pending_command_results[0]
+            while connected:
+                pending_results = command_store.get_pending_results()
+
+                if not pending_results:
+                    return
+
+                result = pending_results[0]
 
                 try:
                     client.report_command_result(
@@ -114,13 +123,16 @@ def run_agent():
                         result["result_message"],
                     )
 
+                    command_store.acknowledge_result(
+                        result["command_uid"]
+                    )
+
                     logger.info(
-                        "Command result reported | ID: %s | Status: %s",
+                        "Command result reported and acknowledged | "
+                        "ID: %s | Status: %s",
                         result["command_uid"],
                         result["status"],
                     )
-
-                    pending_command_results.pop(0)
 
                 except Exception as exc:
                     handle_backend_failure(
@@ -335,7 +347,7 @@ def run_agent():
             # -------------------------------------------------
 
             if (
-                not pending_command_results
+                not command_store.get_pending_results()
                 and current_time - last_command_poll
                 >= command_poll_interval
             ):
@@ -345,6 +357,22 @@ def run_agent():
                     for command in commands:
                         command_uid = command.get("command_uid")
                         command_type = command.get("command_type")
+
+                        if not command_uid:
+                            logger.error(
+                                "Received command without a command UID. "
+                                "Skipping execution."
+                            )
+                            continue
+
+                        # Persist execution intent before performing the action.
+                        if not command_store.begin_command(command_uid):
+                            logger.warning(
+                                "Duplicate or previously interrupted command "
+                                "was not executed | ID: %s",
+                                command_uid,
+                            )
+                            continue
 
                         try:
                             if command_type == "stop_process":
@@ -366,15 +394,14 @@ def run_agent():
                             status = "failed"
                             message = str(exc)
 
-                        pending_command_results.append(
-                            {
-                                "command_uid": command_uid,
-                                "status": status,
-                                "result_message": message,
-                            }
+                        # Save the result before attempting backend communication.
+                        command_store.save_result(
+                            command_uid,
+                            status,
+                            message,
                         )
 
-                    flush_command_results()
+                        flush_command_results()
 
                 except Exception as exc:
                     handle_backend_failure(exc, "Command polling")

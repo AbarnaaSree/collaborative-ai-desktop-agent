@@ -1838,6 +1838,205 @@ def test_agent_reports_stop_process_result_api(client):
     assert data["result_message"] == "Process stopped successfully."
     assert data["completed_at"] is not None
 
+
+def test_agent_can_reclaim_expired_command_claim(client):
+    """An expired command claim becomes available again."""
+
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import AgentCommand
+    from app.core.database import get_db
+
+    user_token, _ = register_and_login(
+        client,
+        "expiredclaim@example.com",
+    )
+
+    registration = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "name": "Expired Claim Agent",
+            "hostname": "EXPIRED-CLAIM-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+        },
+    )
+
+    agent_token = registration.json()["agent_token"]
+
+    queued = client.post(
+        f"/api/v1/agents/{registration.json()['id']}/commands/stop-process",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "pid": 9876,
+            "create_time": 456789.0,
+            "process_name": "expired-test.exe",
+        },
+    )
+
+    command_uid = queued.json()["command_uid"]
+
+    first_claim = client.get(
+        "/api/v1/agents/commands/pending",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+
+    assert first_claim.status_code == 200
+    assert len(first_claim.json()) == 1
+
+    db_generator = app.dependency_overrides[get_db]()
+    db = next(db_generator)
+
+    try:
+        command = (
+            db.query(AgentCommand)
+            .filter(AgentCommand.command_uid == command_uid)
+            .first()
+        )
+        command.claimed_at = datetime.now(timezone.utc) - timedelta(minutes=6)
+        db.commit()
+    finally:
+        db_generator.close()
+
+    second_claim = client.get(
+        "/api/v1/agents/commands/pending",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+
+    assert second_claim.status_code == 200
+    assert len(second_claim.json()) == 1
+    assert second_claim.json()[0]["command_uid"] == command_uid
+    assert second_claim.json()[0]["status"] == "claimed"
+
+
+def test_agent_can_retry_identical_command_result(client):
+    """Identical result retries are accepted after successful persistence."""
+
+    user_token, _ = register_and_login(
+        client,
+        "retryresult@example.com",
+    )
+
+    registration = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "name": "Retry Result Agent",
+            "hostname": "RETRY-RESULT-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+        },
+    )
+
+    agent_token = registration.json()["agent_token"]
+    agent_id = registration.json()["id"]
+
+    queued = client.post(
+        f"/api/v1/agents/{agent_id}/commands/stop-process",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "pid": 6543,
+            "create_time": 789123.0,
+            "process_name": "retry-test.exe",
+        },
+    )
+
+    command_uid = queued.json()["command_uid"]
+
+    client.get(
+        "/api/v1/agents/commands/pending",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+
+    payload = {
+        "status": "succeeded",
+        "result_message": "Process stopped successfully.",
+    }
+
+    first = client.post(
+        f"/api/v1/agents/commands/{command_uid}/result",
+        headers={"Authorization": f"Bearer {agent_token}"},
+        json=payload,
+    )
+
+    second = client.post(
+        f"/api/v1/agents/commands/{command_uid}/result",
+        headers={"Authorization": f"Bearer {agent_token}"},
+        json=payload,
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json()["status"] == "succeeded"
+    assert second.json()["result_message"] == payload["result_message"]
+
+
+def test_agent_cannot_overwrite_recorded_command_result(client):
+    """A conflicting retry cannot overwrite the original result."""
+
+    user_token, _ = register_and_login(
+        client,
+        "conflictingresult@example.com",
+    )
+
+    registration = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "name": "Conflict Result Agent",
+            "hostname": "CONFLICT-RESULT-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+        },
+    )
+
+    agent_token = registration.json()["agent_token"]
+    agent_id = registration.json()["id"]
+
+    queued = client.post(
+        f"/api/v1/agents/{agent_id}/commands/stop-process",
+        headers={"Authorization": f"Bearer {user_token}"},
+        json={
+            "pid": 7654,
+            "create_time": 789456.0,
+            "process_name": "conflict-test.exe",
+        },
+    )
+
+    command_uid = queued.json()["command_uid"]
+
+    client.get(
+        "/api/v1/agents/commands/pending",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+
+    endpoint = (
+        f"/api/v1/agents/commands/{command_uid}/result"
+    )
+    headers = {"Authorization": f"Bearer {agent_token}"}
+
+    first = client.post(
+        endpoint,
+        headers=headers,
+        json={
+            "status": "succeeded",
+            "result_message": "Process stopped successfully.",
+        },
+    )
+
+    conflicting = client.post(
+        endpoint,
+        headers=headers,
+        json={
+            "status": "failed",
+            "result_message": "Conflicting result.",
+        },
+    )
+
+    assert first.status_code == 200
+    assert conflicting.status_code == 409
+
 def test_metrics_activity_is_throttled(client):
     """Test repeated metrics submissions do not create duplicate activity."""
 
