@@ -904,7 +904,11 @@ def _execute_session_body(
             if should_stop():
                 return
 
-            status = get_session_status_safely(session_uid)
+            status = get_session_status_safely(
+                session_uid,
+                worker_id,
+                execution_token,
+    )
 
             if status is None:
                 return
