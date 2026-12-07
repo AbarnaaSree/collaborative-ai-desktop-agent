@@ -16,6 +16,7 @@ from app.models.agent_capability_assignment import AgentCapabilityAssignment
 from app.models.website_monitor_incident import WebsiteMonitorIncident
 from app.models.agent_share import AgentShare
 from app.models.approval_request import ApprovalRequest
+from app.models.session_log import SessionLog
 __all__ = [
     "User",
     "Team",
@@ -35,4 +36,5 @@ __all__ = [
     "WebsiteMonitorIncident",
     "AgentShare",
     "ApprovalRequest",
+    "SessionLog",
 ]

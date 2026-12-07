@@ -26,6 +26,8 @@ from app.services.agent_process_service import (
     get_process_snapshots_after,
     get_process_snapshot_by_uid,
 )
+from app.models.session_log import SessionLog
+
 def _start_lease_heartbeat(
     session_uid: str,
     worker_id: str,
@@ -626,6 +628,15 @@ def mark_session_failed(
         }
         session.completed_at = now
         session.last_activity_at = now
+
+        db.add(
+            SessionLog(
+                session_id=session.id,
+                event_type="failed",
+                message=f"Session execution failed: {error_message}",
+                details={"error": error_message},
+            )
+        )
 
         db.commit()
     finally:

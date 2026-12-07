@@ -27,6 +27,11 @@ from app.models import (
     WebsiteMonitorIncident,
 )
 from app.schemas.agent_session import WebsiteMonitorCheckResponse
+from app.services.session_log_service import get_session_logs
+from app.services.session_log_service import (
+    get_session_logs,
+    get_session_log_summary,
+)
 
 router = APIRouter(
     prefix="/sessions",
@@ -554,3 +559,105 @@ def get_process_monitor_events(
         .limit(limit)
         .all()
     )
+
+@router.get("/{session_uid}/logs")
+def get_agent_session_logs(
+    session_uid: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the event history of a session."""
+
+    session = get_user_session_by_uid(
+        db=db,
+        session_uid=session_uid,
+        current_user=current_user,
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+
+    logs = get_session_logs(db, session, limit)
+
+    return [
+        {
+            "id": log.id,
+            "event_type": log.event_type,
+            "message": log.message,
+            "details": log.details,
+            "created_at": log.created_at,
+        }
+        for log in logs
+    ]
+
+
+@router.get("/{session_uid}/report")
+def get_agent_session_report(
+    session_uid: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return a session execution report."""
+
+    session = get_user_session_by_uid(
+        db=db,
+        session_uid=session_uid,
+        current_user=current_user,
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
+        )
+
+    logs = get_session_logs(db, session, limit=500)
+    total_events, event_counts = get_session_log_summary(db, session)
+
+    now = datetime.now(timezone.utc)
+    started_at = session.started_at
+    completed_at = session.completed_at
+
+    duration_seconds = None
+
+    if started_at is not None:
+        end_time = completed_at or now
+
+        # SQLite may return timezone-naive timestamps.
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+
+        if end_time.tzinfo is None:
+            end_time = end_time.replace(tzinfo=timezone.utc)
+
+        duration_seconds = max(
+            0,
+            int((end_time - started_at).total_seconds()),
+        )
+
+    return {
+        "session_uid": session.session_uid,
+        "name": session.name,
+        "agent_type": session.agent_type,
+        "status": session.status,
+        "created_at": session.created_at,
+        "started_at": session.started_at,
+        "completed_at": session.completed_at,
+        "duration_seconds": duration_seconds,
+        "result": session.result,
+        "total_events": total_events,
+        "event_counts": event_counts,
+        "events": [
+            {
+                "event_type": log.event_type,
+                "message": log.message,
+                "details": log.details,
+                "created_at": log.created_at,
+            }
+            for log in reversed(logs)
+        ],
+    }

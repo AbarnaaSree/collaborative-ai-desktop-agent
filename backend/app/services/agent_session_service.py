@@ -15,6 +15,7 @@ from app.services.agent_access_service import (
     can_control_agent,
     can_view_agent,
 )
+from app.models.session_log import SessionLog
 
 
 def create_session(
@@ -82,6 +83,17 @@ def create_session(
     )
 
     db.add(session)
+    db.flush()
+
+    db.add(
+        SessionLog(
+            session_id=session.id,
+            event_type="created",
+            message=f"Session '{session.name}' was created.",
+            details={"agent_type": session.agent_type},
+        )
+    )
+
     db.commit()
     db.refresh(session)
 
@@ -271,6 +283,15 @@ def change_session_status(
 
     if action == "stop":
         session.completed_at = now
+
+    db.add(
+        SessionLog(
+            session_id=session.id,
+            event_type=action,
+            message=f"Session {action} action completed. Status: {session.status}.",
+            details={"status": session.status},
+        )
+    )
 
     db.commit()
     db.refresh(session)
