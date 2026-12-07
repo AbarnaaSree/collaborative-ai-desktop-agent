@@ -29,12 +29,7 @@ async def recover_running_sessions_once():
 
     for session_uid in session_uids:
         try:
-            started = session_worker_manager.start(session_uid)
-
-            if not started:
-                print(
-                    f"Session worker was not started: {session_uid}"
-                )
+            session_worker_manager.start(session_uid)
 
         except Exception as error:
             print(
