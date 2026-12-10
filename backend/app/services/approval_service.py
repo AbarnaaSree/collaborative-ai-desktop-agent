@@ -3,13 +3,12 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import select, update, or_
-
-from app.models import Agent, AgentCommand, ApprovalRequest
 from sqlalchemy.orm import Session
 
+from app.models import Agent, AgentCommand, ApprovalRequest, TeamMember
 from app.services.agent_access_service import get_agent_access_level
 from app.services.team_service import get_team_role
-
+from app.services.notification_service import create_notification
 
 
 SUPPORTED_ACTIONS = {
@@ -56,6 +55,41 @@ def validate_stop_process_payload(payload: dict) -> None:
         or len(process_name) > 255
     ):
         raise ValueError("Invalid process name")
+
+def notify_approval_authorities(
+    db: Session,
+    agent: Agent,
+    approval: ApprovalRequest,
+) -> None:
+    """Notify only users authorized to approve this request."""
+
+    if agent.team_id is None:
+        recipient_ids = {agent.registered_by}
+    else:
+        recipient_ids = set(
+            db.scalars(
+                select(TeamMember.user_id).where(
+                    TeamMember.team_id == agent.team_id
+                )
+            ).all()
+        )
+
+    for user_id in recipient_ids:
+        if not can_approve_agent_request(db, agent, user_id):
+            continue
+
+        create_notification(
+            db=db,
+            user_id=user_id,
+            agent_id=agent.id,
+            event_type="approval_requested",
+            title="Approval Required",
+            message=(
+                f"A {approval.action_type} action requires your approval. "
+                f"Risk level: {approval.risk_level}."
+            ),
+            commit=False,
+        )
 
 
 def create_approval_request(
@@ -120,10 +154,19 @@ def create_approval_request(
     )
 
     db.add(approval)
+    db.flush()
+
+    notify_approval_authorities(
+        db=db,
+        agent=agent,
+        approval=approval,
+    )
+
     db.commit()
     db.refresh(approval)
 
     return approval
+
 
 
 def get_user_approval_requests(
@@ -260,6 +303,18 @@ def approve_approval_request(
             .where(ApprovalRequest.id == approval.id)
             .values(command_id=command.id)
         )
+        create_notification(
+            db=db,
+            user_id=approval.requested_by_user_id,
+            agent_id=agent.id,
+            event_type="approval_approved",
+            title="Approval Request Approved",
+            message=(
+                f"Your {approval.action_type} request was approved. "
+                "The command has been queued for the agent."
+            ),
+            commit=False,
+)
 
         db.commit()
         db.refresh(approval)
@@ -340,7 +395,22 @@ def reject_approval_request(
         raise ValueError(
             "Approval request was already processed or expired"
         )
-
+    create_notification(
+        db=db,
+        user_id=approval.requested_by_user_id,
+        agent_id=agent.id,
+        event_type="approval_rejected",
+        title="Approval Request Rejected",
+        message=(
+            f"Your {approval.action_type} request was rejected."
+            + (
+                f" Reason: {decision_reason}"
+                if decision_reason
+                else ""
+            )
+        ),
+        commit=False,
+    )
     db.commit()
     db.refresh(approval)
 

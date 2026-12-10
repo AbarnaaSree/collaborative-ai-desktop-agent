@@ -12,6 +12,7 @@ from app.models import (
     TeamMember,
     AgentShare,
     AgentCommand,
+    Notification,
     ApprovalRequest,
 )
 from app.schemas.agent import AgentRegistrationRequest
@@ -138,6 +139,12 @@ def test_owner_approves_request_and_creates_pending_command(db_session):
     assert command.command_type == "stop_process"
     assert command.target_pid == 4321
     assert command.status == "pending"
+    requester_notification = db_session.query(Notification).filter_by(
+        user_id=viewer.id,
+        event_type="approval_approved",
+    ).one()
+
+    assert requester_notification.title == "Approval Request Approved"
 
 
 def test_rejected_request_does_not_create_command(db_session):
@@ -170,6 +177,12 @@ def test_rejected_request_does_not_create_command(db_session):
     )
 
     assert commands == []
+    requester_notification = db_session.query(Notification).filter_by(
+        user_id=viewer.id,
+        event_type="approval_rejected",
+    ).one()
+
+    assert requester_notification.title == "Approval Request Rejected"
 
 
 def test_second_approval_attempt_is_rejected(db_session):
@@ -298,6 +311,20 @@ def test_team_admin_can_approve_request(db_session):
     assert result.status == "approved"
     assert result.approver_user_id == admin.id
     assert result.command_id is not None
+    assert db_session.query(Notification).filter_by(
+        user_id=owner.id,
+        event_type="approval_requested",
+    ).count() == 1
+
+    assert db_session.query(Notification).filter_by(
+        user_id=admin.id,
+        event_type="approval_requested",
+    ).count() == 1
+
+    assert db_session.query(Notification).filter_by(
+        user_id=viewer.id,
+        event_type="approval_requested",
+    ).count() == 0
 
 
 def test_team_controller_cannot_approve_request(db_session):
