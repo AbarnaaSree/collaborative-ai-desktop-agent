@@ -1,3 +1,4 @@
+
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -34,19 +35,6 @@ class TeamCreateRequest(BaseModel):
             raise ValueError("Team name cannot be empty")
 
         return value
-
-
-class TeamMemberAddRequest(BaseModel):
-    """Request schema for adding a user to a team."""
-
-    user_id: int = Field(gt=0)
-    role: Literal["admin", "member"] = "member"
-
-
-class TeamMemberRoleUpdateRequest(BaseModel):
-    """Request schema for updating a team member's role."""
-
-    role: Literal["admin", "member"]
 
 
 class TeamMemberResponse(BaseModel):

@@ -3,7 +3,19 @@ from sqlalchemy.orm import Session
 
 from app.models.team import Team, TeamMember
 from app.models.user import User
+VALID_TEAM_MEMBER_ROLES = {
+    "admin",
+    "controller",
+    "viewer",
+    "member",
+}
 
+
+def validate_team_member_role(role: str) -> None:
+    """Validate assignable team member roles."""
+
+    if role not in VALID_TEAM_MEMBER_ROLES:
+        raise ValueError("Invalid team member role")
 
 def create_team(
     db: Session,
@@ -87,6 +99,7 @@ def add_team_member(
     role: str = "member",
 ) -> TeamMember:
     """Add a user to a team with the requested role."""
+    validate_team_member_role(role)
 
     existing = get_team_membership(db, team_id, user_id)
 
@@ -110,6 +123,7 @@ def add_team_member(
     return membership
 
 
+
 def update_team_member_role(
     db: Session,
     team_id: int,
@@ -117,6 +131,8 @@ def update_team_member_role(
     role: str,
 ) -> TeamMember:
     """Update a member's role, without allowing owner assignment."""
+
+    validate_team_member_role(role)
 
     membership = get_team_membership(db, team_id, user_id)
 
@@ -131,6 +147,7 @@ def update_team_member_role(
     db.refresh(membership)
 
     return membership
+
 
 
 def remove_team_member(
