@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import Login from './Login'
 import { apiRequest, apiPostRequest } from './api'
@@ -387,10 +387,16 @@ function App() {
   const [aiInput, setAiInput] = useState('')
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState('')
+  const [aiFailedMessage, setAiFailedMessage] = useState('')
+  const aiConversationEndRef = useRef<HTMLDivElement>(null)
 
   const [token, setToken] = useState(
     () => sessionStorage.getItem('access_token') || '',
   )
+
+  useEffect(() => {
+    aiConversationEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [aiMessages, aiLoading, aiError])
 
   function handleLogin(accessToken: string) {
     sessionStorage.setItem('access_token', accessToken)
@@ -403,18 +409,21 @@ function App() {
     setAgents([])
     setSelectedAgentId(null)
     setDashboard(null)
+    setAiMessages([])
+    setAiInput('')
+    setAiFailedMessage('')
   }
-  async function handleSendAIMessage() {
-    const message = aiInput.trim()
+  async function handleSendAIMessage(messageOverride?: string, isRetry = false) {
+    const message = (messageOverride ?? aiInput).trim()
 
     if (!message || !token || aiLoading) return
 
     setAiInput('')
     setAiError('')
-    setAiMessages((current) => [
-      ...current,
-      { role: 'user', content: message },
-    ])
+    setAiFailedMessage('')
+    if (!isRetry) {
+      setAiMessages((current) => [...current, { role: 'user', content: message }])
+    }
     setAiLoading(true)
 
     try {
@@ -427,12 +436,26 @@ function App() {
         ...current,
         { role: 'assistant', content: response.reply },
       ])
+      setAiFailedMessage('')
     } catch (error) {
-      setAiError(
-        error instanceof Error
-          ? error.message
-          : 'Unable to get an AI response.',
-      )
+      const status = error instanceof Error
+        ? (error as Error & { status?: number }).status
+        : undefined
+      if (status === 401) {
+        handleLogout()
+        setAiError('Your session has expired. Please sign in again to continue.')
+        setAiInput('')
+        setAiFailedMessage('')
+      } else if (status === 403) {
+        setAiError('You do not have permission to use the AI Assistant.')
+        setAiFailedMessage(message)
+      } else if (status === 502 || status === 503 || status === 504) {
+        setAiError('The AI service is temporarily unavailable. Please try again shortly.')
+      } else {
+        setAiError(error instanceof Error ? error.message : 'Unable to get an AI response. Please try again.')
+      }
+      setAiFailedMessage(message)
+      setAiInput(message)
     } finally {
       setAiLoading(false)
     }
@@ -2720,79 +2743,84 @@ function App() {
           </section>
         )}
         {activeNav === 'AI Assistant' && (
-            <section className="panel">
-              <div className="panel-header">
-                <div>
-                  <h2>AI Assistant</h2>
-                  <p>Ask questions and get assistance powered by OpenRouter AI.</p>
-                </div>
-              </div>
-
+          <section className="panel ai-panel">
+            <div className="panel-header ai-panel-header">
               <div>
-                {aiMessages.length === 0 && (
-                  <p className="subtitle">
-                    Hello! I'm your AI assistant. How can I help you today?
-                  </p>
-                )}
+                <h2>AI Assistant</h2>
+                <p>Ask about your agents, system health, activity, sessions, incidents, and notifications.</p>
+              </div>
+              <span className="ai-readonly-badge">Read only</span>
+            </div>
 
-                {aiMessages.map((message, index) => (
-                  <div
-                    key={index}
-                    className="activity-item"
-                    style={{ marginBottom: '12px' }}
-                  >
-                    <div className="activity-item-content">
-                      <strong>
-                        {message.role === 'user' ? 'You' : 'AI Assistant'}
-                      </strong>
-                      <div>
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                          {message.content}
-                        </ReactMarkdown>
+            <div className="ai-conversation" aria-live="polite" aria-busy={aiLoading}>
+              {aiMessages.length === 0 ? (
+                <div className="ai-empty-state">
+                  <div className="ai-empty-icon" aria-hidden="true">✦</div>
+                  <h3>What would you like to know?</h3>
+                  <p>Your assistant uses the latest platform context to answer questions. It cannot change agent settings or perform actions.</p>
+                  <div className="ai-suggestions">
+                    {[
+                      'Give me a summary of my desktop agents.',
+                      'Are any of my agents offline?',
+                      'Show me recent agent activity.',
+                      'Are there any active website monitoring incidents?',
+                      'Summarize my unread notifications.',
+                      'Explain the current system resource usage.',
+                    ].map((prompt) => (
+                      <button className="ai-suggestion" key={prompt} type="button" disabled={aiLoading || !token} onClick={() => handleSendAIMessage(prompt)}>
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="ai-message-list">
+                  {aiMessages.map((message, index) => (
+                    <div key={`${index}-${message.role}`} className={`ai-message ${message.role}`}>
+                      <div className="ai-message-label">{message.role === 'user' ? 'You' : 'AI Assistant'}</div>
+                      <div className="ai-message-content">
+                        {message.role === 'assistant' ? (
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+                        ) : message.content}
                       </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                  {aiLoading && <div className="ai-loading" role="status"><span className="ai-spinner" />Thinking through your platform data…</div>}
+                  <div ref={aiConversationEndRef} />
+                </div>
+              )}
+            </div>
 
-                {aiLoading && (
-                  <p className="subtitle">AI is thinking...</p>
-                )}
-
-                {aiError && (
-                  <div className="login-error">{aiError}</div>
-                )}
+            {aiError && (
+              <div className="ai-error" role="alert">
+                <span>{aiError}</span>
+                {aiFailedMessage && token && <button type="button" onClick={() => handleSendAIMessage(aiFailedMessage, true)} disabled={aiLoading}>Retry</button>}
               </div>
+            )}
 
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  handleSendAIMessage()
+            <form className="ai-composer" onSubmit={(event) => { event.preventDefault(); void handleSendAIMessage() }}>
+              <textarea
+                className="ai-input"
+                value={aiInput}
+                onChange={(event) => setAiInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    void handleSendAIMessage()
+                  }
                 }}
-                style={{
-                  display: 'flex',
-                  gap: '10px',
-                  marginTop: '20px',
-                }}
-              >
-                <input
-                  className="search-input"
-                  type="text"
-                  value={aiInput}
-                  onChange={(event) => setAiInput(event.target.value)}
-                  placeholder="Ask me anything..."
-                  disabled={aiLoading}
-                />
-
-                <button
-                  className="primary-button"
-                  type="submit"
-                  disabled={!aiInput.trim() || aiLoading}
-                >
-                  {aiLoading ? 'Sending...' : 'Send'}
-                </button>
-              </form>
-            </section>
-          )}
+                placeholder="Ask about your desktop agents…"
+                aria-label="Message the AI Assistant"
+                rows={2}
+                disabled={aiLoading || !token}
+              />
+              <button className="primary-button ai-send-button" type="submit" disabled={!aiInput.trim() || aiLoading || !token}>
+                {aiLoading ? 'Sending…' : 'Send'}
+              </button>
+              <span className="ai-input-hint">Enter to send · Shift + Enter for a new line</span>
+            </form>
+          </section>
+        )}
         {activeNav !== 'Website Monitor' &&
           activeNav !== 'Activity Logs' &&
           activeNav !== 'AI Assistant' && (

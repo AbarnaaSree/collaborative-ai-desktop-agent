@@ -58,7 +58,9 @@ export async function apiPostRequest<T>(
 
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw new Error(error?.detail || 'API request failed')
+    const requestError = new Error(error?.detail || 'API request failed')
+    Object.assign(requestError, { status: response.status })
+    throw requestError
   }
 
   return response.json()
