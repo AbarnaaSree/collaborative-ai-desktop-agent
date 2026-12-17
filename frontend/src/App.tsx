@@ -2,78 +2,28 @@
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
 import Login from './Login'
+import AppShell from './components/layout/AppShell'
+import DashboardPage from './components/dashboard/DashboardPage'
+import type { ActivityLog, Agent, DashboardOverview, DashboardProcess, ResourceMetric } from './components/dashboard/types'
+import HealthBadge from './components/ui/HealthBadge'
+import MetricCard from './components/ui/MetricCard'
+import { AgentsPage, IncidentsPage, SessionsPage } from './components/dashboard/OperationsPages'
 import { apiRequest, apiPostRequest } from './api'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend as ChartLegend,
-  ResponsiveContainer,
-} from 'recharts'
-interface Agent {
-  id: number
-  agent_uid: string
-  name: string
-  hostname: string
-  os: string
-  version: string
-  status: string
-  last_heartbeat: string | null
-}
-
-interface DashboardProcess {
-  pid: number
-  name: string
-  status: string
-  cpu_percent: number
-  memory_rss: number
-  create_time: number | null
-  health_status: string
-  health_reasons: string[]
-}
-
-interface DashboardOverview {
-  agent: Agent
-  metrics: {
-    cpu_usage: number | null
-    memory_usage: number | null
-    disk_usage: number | null
-    memory_total: number | null
-    memory_available: number | null
-    disk_total: number | null
-    disk_free: number | null
-    uptime_seconds: number | null
-    recorded_at: string | null
-  } | null
-  processes: DashboardProcess[]
-  process_count: number
-}
-
-interface ActivityLog {
-  id: number
-  agent_id: number
-  event_type: string
-  message: string
+import { ArrowDown, ArrowUp, Cpu, Globe2, MemoryStick, Search } from 'lucide-react'
+import { ActivityLogsPage, AssistantPage, ReportsPage } from './components/dashboard/InsightsPages'
+import { ApprovalsPage, CapabilityRegistryPage, NotificationsPage, TeamsPage } from './components/dashboard/WorkspacePages'
+import { AccountPage, SettingsPage } from './components/dashboard/AccountPages'
+interface AgentCommandStatus {
+  command_uid: string
+  command_type: string
+  target_pid: number
+  target_create_time: number
+  target_process_name: string
+  status: 'pending' | 'claimed' | 'succeeded' | 'failed'
+  result_message: string | null
   created_at: string
-}
-
-interface ResourceMetric {
-  id: number
-  agent_id: number
-  cpu_usage: number
-  memory_usage: number
-  memory_total: number
-  memory_available: number
-  disk_usage: number
-  disk_total: number
-  disk_free: number
-  uptime_seconds: number
-  recorded_at: string
+  claimed_at: string | null
+  completed_at: string | null
 }
 interface WebsiteMonitorSession {
   id: number
@@ -238,19 +188,6 @@ function getProcessEventChanges(event: ProcessMonitorEvent): string[] {
 
   return changes.length > 0 ? changes : ['Process details updated']
 }
-interface AgentCommandStatus {
-  command_uid: string
-  command_type: string
-  target_pid: number
-  target_create_time: number
-  target_process_name: string
-  status: 'pending' | 'claimed' | 'succeeded' | 'failed'
-  result_message: string | null
-  created_at: string
-  claimed_at: string | null
-  completed_at: string | null
-}
-
 function normalizeHealth(status: string): string {
   const normalized = status.toLowerCase()
 
@@ -269,9 +206,16 @@ function normalizeHealth(status: string): string {
   return 'unknown'
 }
 
-function formatBytesToGB(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+const SIDEBAR_PREFERENCE_KEY = 'orbit.sidebar.collapsed'
+
+function readSidebarPreference(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_PREFERENCE_KEY) === 'true'
+  } catch {
+    return false
+  }
 }
+
 function formatDateTime(value: string | null): string {
   if (!value) return 'N/A'
 
@@ -286,21 +230,6 @@ function formatDateTime(value: string | null): string {
   return date.toLocaleString()
 }
 
-function formatTime(value: string): string {
-  if (!value) return ''
-
-  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
-  const utcValue = hasTimezone ? value : `${value}Z`
-
-  const date = new Date(utcValue)
-
-  if (Number.isNaN(date.getTime())) return ''
-
-  return date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
 interface AIChatMessage {
   role: 'user' | 'assistant'
   content: string
@@ -308,10 +237,14 @@ interface AIChatMessage {
 
 function App() {
   const [activeNav, setActiveNav] = useState('Overview')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPreference)
+  const [sidebarPreferenceError, setSidebarPreferenceError] = useState('')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('All')
   const [selectedProcess, setSelectedProcess] =
     useState<DashboardProcess | null>(null)
+  const [processSort, setProcessSort] = useState<{ key: 'name' | 'pid' | 'cpu_percent' | 'memory_rss'; direction: 'asc' | 'desc' }>({ key: 'cpu_percent', direction: 'desc' })
+  const [stopProcessState, setStopProcessState] = useState<{ status: 'processing' | 'succeeded' | 'failed' | 'pending'; message: string } | null>(null)
 
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgentId, setSelectedAgentId] = useState<number | null>(null)
@@ -331,11 +264,14 @@ function App() {
   const [monitorError, setMonitorError] = useState('')
   const [monitorActionLoading, setMonitorActionLoading] = useState(false)
   const [monitorActionError, setMonitorActionError] = useState('')
+  const [monitorActionSuccess, setMonitorActionSuccess] = useState('')
+  const monitorActionLock = useRef(false)
   const [monitorFormOpen, setMonitorFormOpen] = useState(false)
   const [monitorName, setMonitorName] = useState('')
   const [monitorUrl, setMonitorUrl] = useState('')
   const [monitorInterval, setMonitorInterval] = useState('60')
   const [creatingMonitor, setCreatingMonitor] = useState(false)
+  const createMonitorLock = useRef(false)
   const [createMonitorError, setCreateMonitorError] = useState('')
   const [monitorRefreshKey, setMonitorRefreshKey] = useState(0)
   const [monitorAnalytics, setMonitorAnalytics] =
@@ -367,7 +303,10 @@ function App() {
   const [loadingProcessMonitor, setLoadingProcessMonitor] = useState(false)
   const [processMonitorError, setProcessMonitorError] = useState('')
   const [processMonitorActionLoading, setProcessMonitorActionLoading] = useState(false)
+  const [processMonitorOperation, setProcessMonitorOperation] = useState<'start' | 'pause' | 'resume' | 'stop' | 'export' | null>(null)
   const [processMonitorActionError, setProcessMonitorActionError] = useState('')
+  const [processMonitorActionSuccess, setProcessMonitorActionSuccess] = useState('')
+  const processMonitorActionLock = useRef(false)
   const [processMonitorFormOpen, setProcessMonitorFormOpen] = useState(false)
   const [processMonitorName, setProcessMonitorName] = useState('')
   const [processMonitorInterval, setProcessMonitorInterval] = useState('10')
@@ -388,15 +327,24 @@ function App() {
   const [aiLoading, setAiLoading] = useState(false)
   const [aiError, setAiError] = useState('')
   const [aiFailedMessage, setAiFailedMessage] = useState('')
-  const aiConversationEndRef = useRef<HTMLDivElement>(null)
+  const [aiCanRetry, setAiCanRetry] = useState(false)
+  const [aiServiceState, setAiServiceState] = useState<'unchecked' | 'checking' | 'responded' | 'failed'>('unchecked')
+  const [aiResponseModel, setAiResponseModel] = useState<string | null>(null)
+  const aiRequestLock = useRef(false)
 
   const [token, setToken] = useState(
     () => sessionStorage.getItem('access_token') || '',
   )
 
-  useEffect(() => {
-    aiConversationEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [aiMessages, aiLoading, aiError])
+  function handleSidebarPreferenceChange(collapsed: boolean) {
+    setSidebarCollapsed(collapsed)
+    try {
+      localStorage.setItem(SIDEBAR_PREFERENCE_KEY, String(collapsed))
+      setSidebarPreferenceError('')
+    } catch {
+      setSidebarPreferenceError('The preference changed for this session, but browser storage is unavailable so it could not be saved.')
+    }
+  }
 
   function handleLogin(accessToken: string) {
     sessionStorage.setItem('access_token', accessToken)
@@ -412,15 +360,21 @@ function App() {
     setAiMessages([])
     setAiInput('')
     setAiFailedMessage('')
+    setAiCanRetry(false)
+    setAiServiceState('unchecked')
+    setAiResponseModel(null)
   }
   async function handleSendAIMessage(messageOverride?: string, isRetry = false) {
     const message = (messageOverride ?? aiInput).trim()
 
-    if (!message || !token || aiLoading) return
+    if (!message || !token || aiLoading || aiRequestLock.current) return
 
+    aiRequestLock.current = true
     setAiInput('')
     setAiError('')
     setAiFailedMessage('')
+    setAiCanRetry(false)
+    setAiServiceState('checking')
     if (!isRetry) {
       setAiMessages((current) => [...current, { role: 'user', content: message }])
     }
@@ -437,34 +391,46 @@ function App() {
         { role: 'assistant', content: response.reply },
       ])
       setAiFailedMessage('')
+      setAiCanRetry(false)
+      setAiResponseModel(response.model)
+      setAiServiceState('responded')
     } catch (error) {
       const status = error instanceof Error
         ? (error as Error & { status?: number }).status
         : undefined
+      setAiServiceState('failed')
       if (status === 401) {
         handleLogout()
         setAiError('Your session has expired. Please sign in again to continue.')
         setAiInput('')
         setAiFailedMessage('')
+        setAiCanRetry(false)
       } else if (status === 403) {
         setAiError('You do not have permission to use the AI Assistant.')
-        setAiFailedMessage(message)
+        setAiFailedMessage('')
+        setAiCanRetry(false)
       } else if (status === 502 || status === 503 || status === 504) {
         setAiError('The AI service is temporarily unavailable. Please try again shortly.')
+        setAiFailedMessage(message)
+        setAiCanRetry(true)
       } else {
         setAiError(error instanceof Error ? error.message : 'Unable to get an AI response. Please try again.')
+        setAiFailedMessage(message)
+        setAiCanRetry(status === undefined || status === 408 || status === 429 || (status !== undefined && status >= 500))
       }
-      setAiFailedMessage(message)
-      setAiInput(message)
+      if (status !== 401 && status !== 403) setAiInput(message)
     } finally {
+      aiRequestLock.current = false
       setAiLoading(false)
     }
   }
 
   async function handleCreateMonitor() {
-    if (!token) return
+    if (!token || creatingMonitor || createMonitorLock.current) return
 
     setCreateMonitorError('')
+    setMonitorActionError('')
+    setMonitorActionSuccess('')
 
     const trimmedName = monitorName.trim()
     const trimmedUrl = monitorUrl.trim()
@@ -485,6 +451,7 @@ function App() {
       return
     }
 
+    createMonitorLock.current = true
     setCreatingMonitor(true)
 
     try {
@@ -519,17 +486,20 @@ function App() {
       setMonitorInterval('60')
       setMonitorFormOpen(false)
       setMonitorRefreshKey((current) => current + 1)
+      setMonitorActionSuccess('Website monitor created and started.')
     } catch (error) {
       setCreateMonitorError(
         error instanceof Error ? error.message : 'Failed to create monitor.',
       )
     } finally {
+      createMonitorLock.current = false
       setCreatingMonitor(false)
     }
   }
 
   async function handleStopProcess() {
     if (
+      stopProcessState?.status === 'processing' ||
       !selectedProcess ||
       selectedAgentId === null ||
       selectedProcess.create_time === null
@@ -543,6 +513,7 @@ function App() {
 
     if (!confirmed) return
 
+    setStopProcessState({ status: 'processing', message: `Waiting for the agent to stop ${selectedProcess.name}…` })
     try {
       const result = await apiPostRequest<{ command_uid: string }>(
         `/agents/${selectedAgentId}/commands/stop-process`,
@@ -565,47 +536,42 @@ function App() {
         )
 
         if (command.status === 'succeeded') {
-          window.alert(
-            command.result_message || 'Process stopped successfully.',
-          )
+          setStopProcessState({ status: 'succeeded', message: command.result_message || 'Process stopped successfully.' })
           setRefreshKey((current) => current + 1)
           return
         }
 
         if (command.status === 'failed') {
-          window.alert(
-            command.result_message || 'Failed to stop the process.',
-          )
+          setStopProcessState({ status: 'failed', message: command.result_message || 'Failed to stop the process.' })
           setRefreshKey((current) => current + 1)
           return
         }
       }
 
-      window.alert(
-        'The stop command is still pending. The agent may be offline or still processing it. Refresh the process list later to check.',
-      )
+      setStopProcessState({ status: 'pending', message: 'The stop command is still pending. Refresh the process list later to check.' })
 
       setRefreshKey((current) => current + 1)
     } catch (error) {
-      window.alert(
-        error instanceof Error
-          ? error.message
-          : 'Failed to queue or check the stop request.',
-      )
+      setStopProcessState({ status: 'failed', message: error instanceof Error ? error.message : 'Failed to queue or check the stop request.' })
+    } finally {
+      setStopProcessState((current) => current?.status === 'processing' ? null : current)
     }
   }
 
   async function handleMonitorAction(
     action: 'start' | 'pause' | 'resume' | 'stop',
+    targetUid = selectedMonitorUid,
   ) {
-    if (!token || !selectedMonitorUid) return
+    if (!token || !targetUid || monitorActionLock.current) return
 
+    monitorActionLock.current = true
     setMonitorActionError('')
+    setMonitorActionSuccess('')
     setMonitorActionLoading(true)
 
     try {
       const updatedSession = await apiPostRequest<WebsiteMonitorSession>(
-        `/sessions/${selectedMonitorUid}/${action}`,
+        `/sessions/${targetUid}/${action}`,
         token,
         {},
       )
@@ -618,6 +584,7 @@ function App() {
         ),
       )
 
+      setMonitorActionSuccess(`Monitor ${action} completed. Status: ${updatedSession.status}.`)
       setMonitorRefreshKey((current) => current + 1)
     } catch (error) {
       setMonitorActionError(
@@ -626,14 +593,17 @@ function App() {
           : `Failed to ${action} monitor.`,
       )
     } finally {
+      monitorActionLock.current = false
       setMonitorActionLoading(false)
     }
   }
 
   async function handleCreateProcessMonitor() {
-    if (!token) return
+    if (!token || creatingProcessMonitor) return
 
     setCreateProcessMonitorError('')
+    setProcessMonitorActionError('')
+    setProcessMonitorActionSuccess('')
 
     const trimmedName = processMonitorName.trim()
     const interval = Number(processMonitorInterval)
@@ -694,6 +664,7 @@ function App() {
       setProcessMonitorInterval('10')
       setProcessMonitorFormOpen(false)
       setProcessMonitorRefreshKey((current) => current + 1)
+      setProcessMonitorActionSuccess('Process monitor created and started.')
     } catch (error) {
       setCreateProcessMonitorError(
         error instanceof Error
@@ -706,15 +677,19 @@ function App() {
   }
   async function handleProcessMonitorAction(
     action: 'start' | 'pause' | 'resume' | 'stop',
+    targetUid = selectedProcessMonitorUid,
   ) {
-    if (!token || !selectedProcessMonitorUid) return
+    if (!token || !targetUid || processMonitorActionLock.current) return
 
+    processMonitorActionLock.current = true
+    setProcessMonitorOperation(action)
     setProcessMonitorActionError('')
+    setProcessMonitorActionSuccess('')
     setProcessMonitorActionLoading(true)
 
     try {
       const updatedSession = await apiPostRequest<ProcessMonitorSession>(
-        `/sessions/${selectedProcessMonitorUid}/${action}`,
+        `/sessions/${targetUid}/${action}`,
         token,
         {},
       )
@@ -727,6 +702,7 @@ function App() {
         ),
       )
 
+      setProcessMonitorActionSuccess(`Monitor ${action} completed. Status: ${updatedSession.status}.`)
       setProcessMonitorRefreshKey((current) => current + 1)
     } catch (error) {
       setProcessMonitorActionError(
@@ -735,14 +711,19 @@ function App() {
           : `Failed to ${action} process monitor.`,
       )
     } finally {
+      processMonitorActionLock.current = false
+      setProcessMonitorOperation(null)
       setProcessMonitorActionLoading(false)
     }
   }
 
   async function handleExportProcessMonitorCsv() {
-    if (!token || !selectedProcessMonitorUid) return
+    if (!token || !selectedProcessMonitorUid || processMonitorActionLock.current) return
 
+    processMonitorActionLock.current = true
+    setProcessMonitorOperation('export')
     setProcessMonitorActionError('')
+    setProcessMonitorActionSuccess('')
     setProcessMonitorActionLoading(true)
 
     try {
@@ -828,6 +809,7 @@ function App() {
       link.click()
       link.remove()
       URL.revokeObjectURL(downloadUrl)
+      setProcessMonitorActionSuccess(`Exported ${filteredEvents.length} ${filteredEvents.length === 1 ? 'event' : 'events'} to CSV.`)
     } catch (error) {
       setProcessMonitorActionError(
         error instanceof Error
@@ -835,6 +817,8 @@ function App() {
           : 'Failed to export process-monitor events.',
       )
     } finally {
+      processMonitorActionLock.current = false
+      setProcessMonitorOperation(null)
       setProcessMonitorActionLoading(false)
     }
   }
@@ -878,7 +862,7 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [token])
+  }, [token, refreshKey])
 
   // Select the first agent automatically when agents are loaded.
   useEffect(() => {
@@ -1092,7 +1076,7 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [token])
+  }, [token, monitorRefreshKey])
   // Load events for the selected process-monitor session.
   useEffect(() => {
     if (!token || !selectedProcessMonitorUid) {
@@ -1354,12 +1338,26 @@ function App() {
     const matchesSearch = process.name
       .toLowerCase()
       .includes(search.toLowerCase())
+      || String(process.pid).includes(search.trim())
 
     const health = normalizeHealth(process.health_status)
     const matchesFilter = filter === 'All' || health === filter.toLowerCase()
 
     return matchesSearch && matchesFilter
+  }).sort((left, right) => {
+    const { key, direction } = processSort
+    const comparison = key === 'name'
+      ? left.name.localeCompare(right.name)
+      : left[key] - right[key]
+    return direction === 'asc' ? comparison : -comparison
   })
+
+  function toggleProcessSort(key: typeof processSort.key) {
+    setProcessSort((current) => ({
+      key,
+      direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc',
+    }))
+  }
 
   const healthyCount = processes.filter(
     (process) => normalizeHealth(process.health_status) === 'healthy',
@@ -1374,24 +1372,6 @@ function App() {
   ).length
 
   const alertCount = warningCount + criticalCount
-  const averageCpu =
-    metricsHistory.length > 0
-      ? metricsHistory.reduce((total, item) => total + item.cpu_usage, 0) /
-        metricsHistory.length
-      : null
-
-  const averageMemory =
-    metricsHistory.length > 0
-      ? metricsHistory.reduce((total, item) => total + item.memory_usage, 0) /
-        metricsHistory.length
-      : null
-
-  const averageDisk =
-    metricsHistory.length > 0
-      ? metricsHistory.reduce((total, item) => total + item.disk_usage, 0) /
-        metricsHistory.length
-      : null
-
   const totalMonitorChecks = monitorHistory.length
 
   const availableMonitorChecks = monitorHistory.filter(
@@ -1401,10 +1381,6 @@ function App() {
   const unavailableMonitorChecks =
     totalMonitorChecks - availableMonitorChecks
 
-  const monitorAvailability =
-    totalMonitorChecks > 0
-      ? (availableMonitorChecks / totalMonitorChecks) * 100
-      : null
 
   const responseTimeChecks = monitorHistory.filter(
     (check) => check.response_time_ms !== null,
@@ -1420,6 +1396,10 @@ function App() {
   const selectedMonitorSession = monitorSessions.find(
     (session) => session.session_uid === selectedMonitorUid,
   )
+  const monitorCanStart = ['created', 'stopped', 'failed'].includes(selectedMonitorSession?.status ?? '')
+  const monitorCanPause = selectedMonitorSession?.status === 'running'
+  const monitorCanResume = selectedMonitorSession?.status === 'paused'
+  const monitorCanStop = ['created', 'running', 'paused'].includes(selectedMonitorSession?.status ?? '')
   const handleExportMonitorCsv = () => {
     if (!selectedMonitorUid || monitorHistory.length === 0) {
       return
@@ -1473,12 +1453,46 @@ function App() {
   const selectedAgent = agents.find(
     (agent) => agent.id === selectedAgentId,
   )
+  const selectedProcessMonitorSession = processMonitorSessions.find(
+    (session) => session.session_uid === selectedProcessMonitorUid,
+  )
+  const selectedProcessMonitorAgent = agents.find(
+    (agent) => agent.id === selectedProcessMonitorSession?.agent_id,
+  )
+  const processMonitorCanStart = ['created', 'stopped', 'failed'].includes(selectedProcessMonitorSession?.status ?? '')
+  const processMonitorCanPause = selectedProcessMonitorSession?.status === 'running'
+  const processMonitorCanResume = selectedProcessMonitorSession?.status === 'paused'
+  const processMonitorCanStop = ['created', 'running', 'paused'].includes(selectedProcessMonitorSession?.status ?? '')
+  const processMonitorTrackingOptions = selectedProcessMonitorSession ? [
+    ['CPU changes', selectedProcessMonitorSession.task_config.monitor_cpu],
+    ['Memory changes', selectedProcessMonitorSession.task_config.monitor_memory],
+    ['Process health', selectedProcessMonitorSession.task_config.monitor_health],
+    ['New processes', selectedProcessMonitorSession.task_config.track_new_processes],
+    ['Terminated processes', selectedProcessMonitorSession.task_config.track_terminated_processes],
+  ] as const : []
+  const filteredProcessMonitorEvents = processMonitorEvents.filter((event) =>
+    processEventFilter === 'all' || event.event_type === processEventFilter,
+  )
 
   if (!token) {
     return <Login onLogin={handleLogin} />
   }
 
   return (
+    <AppShell
+      activePage={activeNav}
+      agents={agents}
+      selectedAgentId={selectedAgentId}
+      onNavigate={setActiveNav}
+      onSelectAgent={(agentId) => {
+        setSelectedAgentId(agentId)
+        setSelectedProcess(null)
+        setStopProcessState(null)
+      }}
+      onLogout={handleLogout}
+      sidebarCollapsed={sidebarCollapsed}
+      onSidebarCollapsedChange={handleSidebarPreferenceChange}
+    >
     <div className="dashboard">
       <aside className="sidebar">
         <div className="brand">
@@ -1561,14 +1575,36 @@ function App() {
           <section className="page-heading">
             <div>
               <p className="eyebrow">MONITORING CENTER</p>
-              <h1>{activeNav}</h1>
+              <h1>{activeNav === 'Overview' ? 'Dashboard' : activeNav === 'Health Monitor' ? 'System Health' : activeNav === 'Profile' ? 'Account' : activeNav}</h1>
               <p className="subtitle">
-                {activeNav === 'AI Assistant'
+                {activeNav === 'Overview'
+                  ? selectedAgent
+                    ? `Current metrics, process health and activity for ${selectedAgent.name}.`
+                    : 'Select an agent to review its metrics, process health and activity.'
+                  : activeNav === 'AI Assistant'
                   ? 'Ask questions and get assistance powered by AI.'
                   : activeNav === 'Website Monitor'
                     ? 'View website monitoring sessions and their check history.'
                     : activeNav === 'Process Monitor'
                       ? 'Track process activity, resource changes, and process events from your desktop agent.'
+                      : activeNav === 'Agents'
+                        ? 'Review registered desktop agents, connectivity, and available system details.'
+                        : activeNav === 'Sessions'
+                          ? 'Manage process and website monitoring sessions in one place.'
+                          : activeNav === 'Incidents'
+                            ? 'Review website-monitor incidents across your available monitoring sessions.'
+                            : activeNav === 'Teams'
+                              ? 'Manage team membership and review access roles.'
+                              : activeNav === 'Approvals'
+                                ? 'Review approval requests and decide only when authorized.'
+                                : activeNav === 'Notifications'
+                                  ? 'Review notifications and manage their read state.'
+                                  : activeNav === 'Capability Registry'
+                                    ? 'Browse registered capabilities and agent-reported assignments.'
+                                    : activeNav === 'Profile'
+                                      ? 'Review account identity, sign-in status, and available account actions.'
+                                      : activeNav === 'Settings'
+                                        ? 'Manage application preferences available in this workspace.'
                       : activeNav === 'Activity Logs'
                     ? 'Review event history from your connected desktop agent.'
                     : activeNav === 'Processes'
@@ -1602,25 +1638,36 @@ function App() {
                 </select>
               )}
 
-              <button
+              {activeNav !== 'Profile' && activeNav !== 'Settings' && <button
                 className="primary-button"
                 onClick={() => {
                   if (activeNav === 'Website Monitor') {
                     setMonitorRefreshKey((current) => current + 1)
                   } else if (activeNav === 'Process Monitor') {
                     setProcessMonitorRefreshKey((current) => current + 1)
+                  } else if (activeNav === 'Sessions' || activeNav === 'Incidents') {
+                    setMonitorRefreshKey((current) => current + 1)
+                    setProcessMonitorRefreshKey((current) => current + 1)
                   } else {
                     setRefreshKey((current) => current + 1)
                   }
                 }}
-                disabled={loadingDashboard}
+                disabled={activeNav === 'Website Monitor' ? loadingMonitor : activeNav === 'Process Monitor' ? loadingProcessMonitor : activeNav === 'Agents' ? loadingAgents : activeNav === 'Sessions' ? loadingMonitor || loadingProcessMonitor : activeNav === 'Incidents' ? loadingMonitor || loadingMonitorIncidents : loadingDashboard}
               >
-                ↻ {loadingDashboard
+                ↻ {(activeNav === 'Website Monitor' ? loadingMonitor : activeNav === 'Process Monitor' ? loadingProcessMonitor : activeNav === 'Agents' ? loadingAgents : activeNav === 'Sessions' ? loadingMonitor || loadingProcessMonitor : activeNav === 'Incidents' ? loadingMonitor || loadingMonitorIncidents : loadingDashboard)
                   ? 'Refreshing...'
                   : activeNav === 'Website Monitor'
-                    ? 'Refresh history'
+                    ? 'Refresh monitor data'
                     : activeNav === 'Process Monitor'
                       ? 'Refresh events'
+                      : activeNav === 'Agents'
+                        ? 'Refresh agents'
+                        : activeNav === 'Sessions'
+                          ? 'Refresh sessions'
+                          : activeNav === 'Incidents'
+                            ? 'Refresh incidents'
+                            : ['Teams', 'Approvals', 'Notifications', 'Capability Registry'].includes(activeNav)
+                              ? 'Refresh workspace data'
                     : activeNav === 'Activity Logs'
                       ? 'Refresh activity'
                       : activeNav === 'Processes'
@@ -1630,22 +1677,80 @@ function App() {
                           : activeNav === 'Reports'
                             ? 'Refresh reports'
                             : 'Refresh overview'}
-              </button>
+              </button>}
               </>
             )}
             </div>
           </section>
 
+          {activeNav === 'Agents' && <AgentsPage
+            agents={agents}
+            selectedAgentId={selectedAgentId}
+            selectedDashboard={dashboard}
+            loading={loadingAgents}
+            error={dashboardError}
+            onSelectAgent={(agentId) => {
+              setSelectedAgentId(agentId)
+              setSelectedProcess(null)
+              setStopProcessState(null)
+            }}
+          />}
+
+          {activeNav === 'Sessions' && <SessionsPage
+            processSessions={processMonitorSessions}
+            websiteSessions={monitorSessions}
+            agents={agents}
+            loading={loadingProcessMonitor || loadingMonitor}
+            errors={[processMonitorError, monitorError].filter(Boolean)}
+            actionLoading={processMonitorActionLoading || monitorActionLoading}
+            actionError={processMonitorActionError || monitorActionError}
+            actionSuccess={processMonitorActionSuccess || monitorActionSuccess}
+            onAction={(kind, uid, action) => {
+              setProcessMonitorActionError('')
+              setProcessMonitorActionSuccess('')
+              setMonitorActionError('')
+              setMonitorActionSuccess('')
+              if (kind === 'process_monitor') handleProcessMonitorAction(action, uid)
+              else handleMonitorAction(action, uid)
+            }}
+            onCreate={(kind) => {
+              if (kind === 'process_monitor') {
+                setProcessMonitorFormOpen(true)
+                setActiveNav('Process Monitor')
+              } else {
+                setMonitorFormOpen(true)
+                setActiveNav('Website Monitor')
+              }
+            }}
+          />}
+
+          {activeNav === 'Incidents' && <IncidentsPage
+            token={token}
+            sessions={monitorSessions}
+            sessionsLoading={loadingMonitor}
+            sessionsError={monitorError}
+            refreshKey={monitorRefreshKey}
+          />}
+
+          {activeNav === 'Teams' && <TeamsPage token={token} refreshKey={refreshKey} />}
+          {activeNav === 'Approvals' && <ApprovalsPage token={token} agents={agents} refreshKey={refreshKey} />}
+          {activeNav === 'Notifications' && <NotificationsPage token={token} agents={agents} refreshKey={refreshKey} />}
+          {activeNav === 'Capability Registry' && <CapabilityRegistryPage token={token} agents={agents} refreshKey={refreshKey} />}
+          {activeNav === 'Profile' && <AccountPage token={token} onSignOut={handleLogout} />}
+          {activeNav === 'Settings' && <SettingsPage
+            sidebarCollapsed={sidebarCollapsed}
+            onSidebarCollapsedChange={handleSidebarPreferenceChange}
+            persistenceError={sidebarPreferenceError}
+          />}
+
           {activeNav === 'Website Monitor' && (
-            <section className="panel">
+            <section className="panel website-monitor-console">
               <div className="website-monitor-toolbar">
                 <div className="website-monitor-toolbar-top">
                   <div>
-                    <p className="eyebrow">WEBSITE MONITOR</p>
-                    <h2>Monitoring history</h2>
-                    <p className="subtitle">
-                      Manage your monitoring sessions and review website availability.
-                    </p>
+                    <p className="process-kicker">WEBSITE MONITOR</p>
+                    <h2>Website checks and reliability</h2>
+                    <p className="subtitle">Review website availability, response performance, and incidents for your monitoring sessions.</p>
                   </div>
 
                   <button
@@ -1653,22 +1758,32 @@ function App() {
                     type="button"
                     onClick={() => {
                       setMonitorFormOpen((current) => !current)
-                      setCreateMonitorError('')
+                    setCreateMonitorError('')
+                    setMonitorActionError('')
+                    setMonitorActionSuccess('')
                     }}
+                  disabled={creatingMonitor}
                   >
-                    + Create Monitor
+                    {monitorFormOpen ? 'Close form' : '+ Create monitor'}
                   </button>
                 </div>
 
-                {monitorActionError && (
-                  <div className="login-error">{monitorActionError}</div>
-                )}
+                {monitorActionError && <div className="wm-feedback error" role="alert">{monitorActionError}</div>}
+                {monitorActionSuccess && <div className="wm-feedback success" role="status">{monitorActionSuccess}</div>}
 
-                <div className="website-monitor-controls">
+                <div className="wm-agent-context">
+                  <div className="wm-context-mark"><Globe2 size={17} /></div>
+                  <div><span>WORKSPACE AGENT</span><strong>{selectedAgent?.name ?? 'No desktop agent selected'}</strong><small>{selectedAgent?.hostname ?? 'Select an agent in the workspace header'}</small></div>
+                  {selectedMonitorSession?.task_config.url && <div className="wm-context-target"><span>MONITORED TARGET</span><strong title={selectedMonitorSession.task_config.url}>{selectedMonitorSession.task_config.url}</strong></div>}
+                  {selectedMonitorSession && <span className={`wm-status-pill ${selectedMonitorSession.status.toLowerCase()}`}><i />{selectedMonitorSession.status}</span>}
+                </div>
+
+                <div className="website-monitor-controls wm-session-controls">
                   <select
                     aria-label="Select website monitoring session"
                     value={selectedMonitorUid}
-                    onChange={(event) => setSelectedMonitorUid(event.target.value)}
+                    disabled={monitorActionLoading}
+                    onChange={(event) => { setSelectedMonitorUid(event.target.value); setMonitorActionError(''); setMonitorActionSuccess('') }}
                   >
                     <option value="">Select a monitoring session</option>
                     {monitorSessions.map((session) => (
@@ -1678,78 +1793,18 @@ function App() {
                     ))}
                   </select>
 
-                  <div className="website-monitor-actions">
-                    <button
-                      className="primary-button"
-                      type="button"
-                      onClick={() => handleMonitorAction('start')}
-                      disabled={
-                        !selectedMonitorUid ||
-                        monitorActionLoading ||
-                        monitorSessions.find(
-                          (session) => session.session_uid === selectedMonitorUid,
-                        )?.status === 'running'
-                      }
-                    >
-                      {monitorActionLoading
-                        ? 'Please wait...'
-                        : monitorSessions.find(
-                            (session) => session.session_uid === selectedMonitorUid,
-                          )?.status === 'failed'
-                          ? 'Restart Monitor'
-                          : 'Start'}
-                    </button>
+                  <div className="website-monitor-actions wm-session-actions">
+                    {monitorCanStart && <button className="primary-button" type="button" onClick={() => handleMonitorAction('start')} disabled={monitorActionLoading}>{monitorActionLoading ? 'Starting...' : selectedMonitorSession?.status === 'failed' ? 'Restart monitor' : 'Start'}</button>}
+                    {monitorCanPause && <button className="text-button" type="button" onClick={() => handleMonitorAction('pause')} disabled={monitorActionLoading}>{monitorActionLoading ? 'Pausing...' : 'Pause'}</button>}
+                    {monitorCanResume && <button className="primary-button" type="button" onClick={() => handleMonitorAction('resume')} disabled={monitorActionLoading}>{monitorActionLoading ? 'Resuming...' : 'Resume'}</button>}
+                    {monitorCanStop && <button className="wm-stop-button" type="button" onClick={() => handleMonitorAction('stop')} disabled={monitorActionLoading}>{monitorActionLoading ? 'Stopping...' : 'Stop'}</button>}
+                    {!selectedMonitorSession && <span className="wm-control-hint">Select a session to view available controls.</span>}
 
                     <button
-                      className="text-button"
-                      type="button"
-                      onClick={() => handleMonitorAction('pause')}
-                      disabled={
-                        !selectedMonitorUid ||
-                        monitorActionLoading ||
-                        monitorSessions.find(
-                          (session) => session.session_uid === selectedMonitorUid,
-                        )?.status !== 'running'
-                      }
-                    >
-                      Pause
-                    </button>
-
-                    <button
-                      className="text-button"
-                      type="button"
-                      onClick={() => handleMonitorAction('resume')}
-                      disabled={
-                        !selectedMonitorUid ||
-                        monitorActionLoading ||
-                        monitorSessions.find(
-                          (session) => session.session_uid === selectedMonitorUid,
-                        )?.status !== 'paused'
-                      }
-                    >
-                      Resume
-                    </button>
-
-                    <button
-                      className="text-button"
-                      type="button"
-                      onClick={() => handleMonitorAction('stop')}
-                      disabled={
-                        !selectedMonitorUid ||
-                        monitorActionLoading ||
-                        monitorSessions.find(
-                          (session) => session.session_uid === selectedMonitorUid,
-                        )?.status !== 'running'
-                      }
-                    >
-                      Stop
-                    </button>
-
-                    <button
-                      className="text-button"
+                      className="text-button wm-export-button"
                       type="button"
                       onClick={handleExportMonitorCsv}
-                      disabled={!selectedMonitorUid || monitorHistory.length === 0}
+                      disabled={!selectedMonitorUid || monitorHistory.length === 0 || monitorActionLoading || loadingMonitor}
                     >
                       Export CSV
                     </button>
@@ -1764,10 +1819,10 @@ function App() {
                     handleCreateMonitor()
                   }}
                 >
-                  <h3>Create Website Monitor</h3>
-
+                  <div className="wm-form-heading"><span className="process-kicker">NEW SESSION</span><h3>Create website monitor</h3><p>Set a target and polling interval. The session starts after it is created.</p></div>
+                  <div className="wm-form-grid">
                   <label>
-                    Monitor name
+                    <span>Monitor name</span>
                     <input
                       type="text"
                       value={monitorName}
@@ -1779,7 +1834,7 @@ function App() {
                   </label>
 
                   <label>
-                    Website URL
+                    <span>Website URL</span>
                     <input
                       type="url"
                       value={monitorUrl}
@@ -1787,10 +1842,11 @@ function App() {
                       placeholder="https://example.com"
                       required
                     />
+                    <small>Enter the full URL, including http:// or https://.</small>
                   </label>
 
                   <label>
-                    Check interval (seconds)
+                    <span>Check interval</span>
                     <input
                       type="number"
                       value={monitorInterval}
@@ -1800,10 +1856,12 @@ function App() {
                       step={1}
                       required
                     />
+                    <small>Choose an interval from 5 to 3600 seconds.</small>
                   </label>
+                  </div>
 
                   {createMonitorError && (
-                    <div className="login-error">{createMonitorError}</div>
+                    <div className="wm-feedback error" role="alert">{createMonitorError}</div>
                   )}
 
                   <div className="page-heading-actions">
@@ -1812,7 +1870,7 @@ function App() {
                       type="submit"
                       disabled={creatingMonitor}
                     >
-                      {creatingMonitor ? 'Creating...' : 'Create Monitor'}
+                      {creatingMonitor ? 'Creating...' : 'Create monitor'}
                     </button>
 
                     <button
@@ -1826,32 +1884,22 @@ function App() {
                   </div>
                   </form>
               )}
-              {loadingMonitor && (
-                <p className="subtitle">Loading monitoring history...</p>
-              )}
+              {loadingMonitor && monitorSessions.length === 0 && <div className="wm-page-state" role="status"><span className="dashboard-loader" />Loading monitor sessions...</div>}
 
-              {monitorError && (
-                <div className="login-error">{monitorError}</div>
+                {monitorError && !selectedMonitorUid && (
+                <div className="wm-feedback error" role="alert">{monitorError}</div>
               )}
 
               {!loadingMonitor &&
                 !monitorError &&
                 monitorSessions.length === 0 && (
-                  <p className="subtitle">
+                  <div className="wm-page-state">
                     No website monitoring sessions found.
-                  </p>
+                  </div>
                 )}
 
-              {!loadingMonitor &&
-                !monitorError &&
-                selectedMonitorUid &&
-                monitorHistory.length === 0 && (
-                  <p className="subtitle">
-                    No website checks have been recorded for this session yet.
-                  </p>
-                )}
               {selectedMonitorSession && (
-                <div className="panel website-incidents-panel">
+                <div className="panel website-incidents-panel wm-session-overview">
                   <div className="panel-header">
                     <div>
                       <p className="eyebrow">WEBSITE MONITOR DETAILS</p>
@@ -1862,90 +1910,23 @@ function App() {
                     </span>
                   </div>
 
-                  <div className="metric-grid">
-                    <MetricCard
-                      title="Website"
-                      value={selectedMonitorSession.task_config?.url ?? '—'}
-                      change="Target URL"
-                      icon="◎"
-                      color="blue"
-                    />
-
-                    <MetricCard
-                      title="Check Interval"
-                      value={
-                        selectedMonitorSession.task_config?.interval_seconds != null
-                          ? `${selectedMonitorSession.task_config.interval_seconds} sec`
-                          : '—'
-                      }
-                      change="Between checks"
-                      icon="◷"
-                      color="purple"
-                    />
-
-                    <MetricCard
-                      title="Session Started"
-                      value={
-                        selectedMonitorSession.started_at
-                          ? formatDateTime(selectedMonitorSession.started_at)
-                          : 'Not started'
-                      }
-                      change="Start time"
-                      icon="▶"
-                      color="green"
-                    />
-
-                    <MetricCard
-                      title="Last Activity"
-                      value={
-                        selectedMonitorSession.last_activity_at
-                          ? formatDateTime(selectedMonitorSession.last_activity_at)
-                          : 'No activity yet'
-                      }
-                      change="Latest session activity"
-                      icon="↻"
-                      color="orange"
-                    />
+                  <div className="wm-facts-grid">
+                    {selectedMonitorSession.task_config.url && <div className="wm-fact wm-url-fact"><span>Monitored URL</span><strong title={selectedMonitorSession.task_config.url}>{selectedMonitorSession.task_config.url}</strong></div>}
+                    {selectedMonitorSession.task_config.interval_seconds != null && <div className="wm-fact"><span>Interval</span><strong>{selectedMonitorSession.task_config.interval_seconds} seconds</strong></div>}
+                    {selectedMonitorSession.started_at && <div className="wm-fact"><span>Started</span><strong>{formatDateTime(selectedMonitorSession.started_at)}</strong></div>}
+                    {selectedMonitorSession.last_activity_at && <div className="wm-fact"><span>Last activity</span><strong>{formatDateTime(selectedMonitorSession.last_activity_at)}</strong></div>}
+                    {selectedMonitorSession.completed_at && <div className="wm-fact"><span>Completed</span><strong>{formatDateTime(selectedMonitorSession.completed_at)}</strong></div>}
+                    {selectedMonitorSession.created_at && <div className="wm-fact"><span>Created</span><strong>{formatDateTime(selectedMonitorSession.created_at)}</strong></div>}
                   </div>
-
-                  {selectedMonitorSession.result?.error_message && (
-                    <div className="login-error">
-                      {selectedMonitorSession.result.error_message}
+                  {selectedMonitorSession.result && <div className="wm-latest-result">
+                    <div className="wm-result-heading"><span className="process-kicker">LATEST CHECK RESULT</span>{selectedMonitorSession.result.is_available != null && <span className={selectedMonitorSession.result.is_available ? 'wm-check-status available' : 'wm-check-status unavailable'}><i />{selectedMonitorSession.result.is_available ? 'Available' : 'Unavailable'}</span>}</div>
+                    <div className="wm-result-facts">
+                      {selectedMonitorSession.result.status_code != null && <div><span>HTTP status</span><strong>{selectedMonitorSession.result.status_code}</strong></div>}
+                      {selectedMonitorSession.result.response_time_ms != null && <div><span>Response time</span><strong>{selectedMonitorSession.result.response_time_ms} ms</strong></div>}
+                      {selectedMonitorSession.result.checked_at && <div><span>Checked at</span><strong>{formatDateTime(selectedMonitorSession.result.checked_at)}</strong></div>}
                     </div>
-                  )}
-
-                  <div className="monitor-session-meta">
-                    <p>
-                      <strong>Created:</strong>{' '}
-                      {formatDateTime(selectedMonitorSession.created_at)}
-                    </p>
-
-                    <p>
-                      <strong>Completed:</strong>{' '}
-                      {formatDateTime(selectedMonitorSession.completed_at)}
-                    </p>
-
-                    <p>
-                      <strong>Latest result:</strong>{' '}
-                      {selectedMonitorSession.result?.is_available === true
-                        ? 'Website available'
-                        : selectedMonitorSession.result?.is_available === false
-                          ? 'Website unavailable'
-                          : 'No result yet'}
-                    </p>
-
-                    <p>
-                      <strong>Latest HTTP status:</strong>{' '}
-                      {selectedMonitorSession.result?.status_code ?? '—'}
-                    </p>
-
-                    <p>
-                      <strong>Latest response time:</strong>{' '}
-                      {selectedMonitorSession.result?.response_time_ms != null
-                        ? `${selectedMonitorSession.result.response_time_ms} ms`
-                        : '—'}
-                    </p>
-                  </div>
+                    {selectedMonitorSession.result.error_message && <p className="wm-result-error">{selectedMonitorSession.result.error_message}</p>}
+                  </div>}
                 </div>
               )}
               {selectedMonitorUid && (
@@ -1973,95 +1954,29 @@ function App() {
                     </select>
                   </div>
 
-                  {loadingMonitorAnalytics && (
-                    <p className="subtitle">Loading analytics...</p>
-                  )}
-
-                  {monitorAnalyticsError && (
-                    <div className="login-error">
-                      {monitorAnalyticsError}
-                    </div>
-                  )}
-
-                  {!loadingMonitorAnalytics && monitorAnalytics && (
+                  {loadingMonitorAnalytics && <div className="wm-page-state" role="status"><span className="dashboard-loader" />Loading analytics...</div>}
+                  {monitorAnalyticsError && <div className="wm-feedback error" role="alert">{monitorAnalyticsError}</div>}
+                  {!loadingMonitorAnalytics && !monitorAnalyticsError && !monitorAnalytics && <div className="wm-page-state">Analytics are not available for this session and period.</div>}
+                  {!loadingMonitorAnalytics && !monitorAnalyticsError && monitorAnalytics && (
                     <>
-                      <div className="metric-grid">
-                        <MetricCard
-                          title="Availability"
-                          value={
-                            monitorAnalytics.availability_percentage !== null
-                              ? `${monitorAnalytics.availability_percentage.toFixed(2)}%`
-                              : '—'
-                          }
-                          change={`${monitorAnalytics.available_checks} successful checks`}
-                          icon="✓"
-                          color="green"
-                        />
-
-                        <MetricCard
-                          title="Total Checks"
-                          value={String(monitorAnalytics.total_checks)}
-                          change={`${monitorAnalytics.failed_checks} failed checks`}
-                          icon="◉"
-                          color="purple"
-                        />
-
-                        <MetricCard
-                          title="Avg Response"
-                          value={
-                            monitorAnalytics.average_response_time_ms !== null
-                              ? `${monitorAnalytics.average_response_time_ms.toFixed(0)} ms`
-                              : '—'
-                          }
-                          change="Successful checks only"
-                          icon="↗"
-                          color="blue"
-                        />
-
-                        <MetricCard
-                          title="Estimated Downtime"
-                          value={`${(monitorAnalytics.estimated_downtime_seconds / 60).toFixed(1)} min`}
-                          change="Failed checks × monitoring interval"
-                          icon="△"
-                          color="orange"
-                        />
+                      {monitorAnalytics.total_checks === 0 && <div className="wm-page-state">No checks were recorded in the selected period.</div>}
+                      <div className="metric-grid wm-analytics-grid">
+                        <MetricCard title="Total checks" value={String(monitorAnalytics.total_checks)} change="Selected period" icon="C" color="purple" />
+                        <MetricCard title="Successful checks" value={String(monitorAnalytics.available_checks)} change="Selected period" icon="OK" color="green" />
+                        <MetricCard title="Failed checks" value={String(monitorAnalytics.failed_checks)} change="Selected period" icon="!" color="orange" />
+                        {monitorAnalytics.availability_percentage != null && <MetricCard title="Availability" value={monitorAnalytics.availability_percentage.toFixed(2) + '%'} change="Selected period" icon="%" color="blue" />}
+                        {monitorAnalytics.average_response_time_ms != null && <MetricCard title="Average response" value={monitorAnalytics.average_response_time_ms.toFixed(0) + ' ms'} change="Successful checks" icon="AVG" color="blue" />}
+                        {monitorAnalytics.minimum_response_time_ms != null && <MetricCard title="Minimum response" value={monitorAnalytics.minimum_response_time_ms.toFixed(0) + ' ms'} change="Fastest successful check" icon="MIN" color="green" />}
+                        {monitorAnalytics.maximum_response_time_ms != null && <MetricCard title="Maximum response" value={monitorAnalytics.maximum_response_time_ms.toFixed(0) + ' ms'} change="Slowest successful check" icon="MAX" color="orange" />}
+                        {monitorAnalytics.total_checks > 0 && <MetricCard title="Estimated downtime" value={(monitorAnalytics.estimated_downtime_seconds / 60).toFixed(1) + ' min'} change="Estimate based on failed checks" icon="!" color="orange" />}
                       </div>
-                      <div className="metric-grid">
-                        <MetricCard
-                          title="Minimum Response"
-                          value={
-                            monitorAnalytics.minimum_response_time_ms !== null
-                              ? `${monitorAnalytics.minimum_response_time_ms.toFixed(0)} ms`
-                              : '—'
-                          }
-                          change="Fastest successful check"
-                          icon="↓"
-                          color="green"
-                        />
-
-                        <MetricCard
-                          title="Maximum Response"
-                          value={
-                            monitorAnalytics.maximum_response_time_ms !== null
-                              ? `${monitorAnalytics.maximum_response_time_ms.toFixed(0)} ms`
-                              : '—'
-                          }
-                          change="Slowest successful check"
-                          icon="↑"
-                          color="orange"
-                        />
-                      </div>
-
-                      <p className="subtitle">
-                        Downtime is an estimate based on failed checks and the
-                        configured monitoring interval, not an exact outage duration.
-                      </p>
+                      <p className="wm-analytics-note">Downtime is estimated from failed checks and the configured monitoring interval; it is not an exact outage duration.</p>
                     </>
                   )}
                 </div>
               )}
               {selectedMonitorUid && (
-                <div className="panel monitor-session-details">
+                <div className="panel monitor-session-details wm-incidents-panel">
                   <div className="panel-header">
                     <div>
                       <p className="eyebrow">INCIDENT MANAGEMENT</p>
@@ -2072,14 +1987,8 @@ function App() {
                     </div>
                   </div>
 
-                  {loadingMonitorIncidents && (
-                    <p className="subtitle">Loading incident information...</p>
-                  )}
-
                   {monitorIncidentError && (
-                    <div className="login-error">
-                      {monitorIncidentError}
-                    </div>
+                    <div className="wm-feedback error" role="alert">{monitorIncidentError}</div>
                   )}
 
                   {!loadingMonitorIncidents && monitorIncidentSummary && (
@@ -2118,25 +2027,14 @@ function App() {
                         />
                       </div>
 
-                      <div className="monitor-session-meta">
-                        <p>
-                          <strong>Latest incident detected:</strong>{' '}
-                          {monitorIncidentSummary.latest_detected_at
-                            ? formatDateTime(monitorIncidentSummary.latest_detected_at)
-                            : 'No incidents'}
-                        </p>
-
-                        <p>
-                          <strong>Latest recovery detected:</strong>{' '}
-                          {monitorIncidentSummary.latest_resolved_at
-                            ? formatDateTime(monitorIncidentSummary.latest_resolved_at)
-                            : 'No recovery recorded'}
-                        </p>
-                      </div>
+                      {(monitorIncidentSummary.latest_detected_at || monitorIncidentSummary.latest_resolved_at) && <div className="wm-incident-latest-facts">
+                        {monitorIncidentSummary.latest_detected_at && <div><span>Latest incident detected</span><strong>{formatDateTime(monitorIncidentSummary.latest_detected_at)}</strong></div>}
+                        {monitorIncidentSummary.latest_resolved_at && <div><span>Latest recovery detected</span><strong>{formatDateTime(monitorIncidentSummary.latest_resolved_at)}</strong></div>}
+                      </div>}
                     </>
                   )}
                   <div className="panel-header">
-                    <h3>Incident History</h3>
+                    <div><h3>Incident history</h3><p className="wm-incident-row-count">{monitorIncidents.length} incidents returned · maximum 500</p></div>
 
                     <select
                       aria-label="Filter incidents by status"
@@ -2153,24 +2051,19 @@ function App() {
                     </select>
                   </div>
                   {loadingMonitorIncidents ? (
-                    <p className="subtitle">Loading incidents...</p>
-                  ) : filteredMonitorIncidents.length === 0 ? (
-                    <p className="subtitle">
+                    <div className="wm-page-state" role="status"><span className="dashboard-loader" />Loading incidents...</div>
+                  ) : monitorIncidentError ? null : filteredMonitorIncidents.length === 0 ? (
+                      <div className="wm-page-state">
                       {monitorIncidentFilter === 'all'
                         ? 'No incidents recorded for this website.'
                         : `No ${monitorIncidentFilter} incidents found.`}
-                    </p>
+                      </div>
                   ) : (
                     <div className="table-wrap">
                       <table>
                         <thead>
                           <tr>
-                            <th>Website</th>
-                            <th>Status</th>
-                            <th>Failure Count</th>
-                            <th>Detected At</th>
-                            <th>Last Failure</th>
-                            <th>Recovery Detected</th>
+                            <th>AFFECTED URL</th><th>STATUS</th><th>FAILURES</th><th>FIRST OCCURRENCE</th><th>LAST FAILURE</th><th>RESOLVED AT</th>
                           </tr>
                         </thead>
 
@@ -2186,11 +2079,7 @@ function App() {
                               <td>{incident.failure_count}</td>
                               <td>{formatDateTime(incident.detected_at)}</td>
                               <td>{formatDateTime(incident.last_failure_at)}</td>
-                              <td>
-                                {incident.resolved_at
-                                  ? formatDateTime(incident.resolved_at)
-                                  : 'Awaiting recovery'}
-                              </td>
+                              <td>{incident.resolved_at ? formatDateTime(incident.resolved_at) : ''}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -2199,99 +2088,51 @@ function App() {
                   )}
                 </div>
               )}
-              {selectedMonitorUid && monitorHistory.length > 0 && (
-                <div className="metric-grid">
-                  <MetricCard
-                    title="Total Checks"
-                    value={String(totalMonitorChecks)}
-                    change="Recorded checks"
-                    icon="◉"
-                    color="purple"
-                  />
-
-                  <MetricCard
-                    title="Availability"
-                    value={
-                      monitorAvailability !== null
-                        ? `${monitorAvailability.toFixed(1)}%`
-                        : '—'
-                    }
-                    change={`${availableMonitorChecks} checks available`}
-                    icon="✓"
-                    color="green"
-                  />
-
-                  <MetricCard
-                    title="Unavailable"
-                    value={String(unavailableMonitorChecks)}
-                    change="Failed checks"
-                    icon="△"
-                    color="orange"
-                  />
-
-                  <MetricCard
-                    title="Avg Response"
-                    value={
-                      averageMonitorResponseTime !== null
-                        ? `${averageMonitorResponseTime.toFixed(0)} ms`
-                        : '—'
-                    }
-                    change="Successful response measurements"
-                    icon="↗"
-                    color="blue"
-                  />
-                </div>
-              )}
-
-              {monitorHistory.length > 0 && (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Website</th>
-                        <th>Result</th>
-                        <th>HTTP</th>
-                        <th>Response time</th>
-                        <th>Checked at</th>
-                      </tr>
-                    </thead>
-
-                    <tbody>
-                      {monitorHistory.map((check) => (
-                        <tr key={check.id}>
-                          <td>{check.url}</td>
-                          <td>
-                            {check.is_available ? 'Available' : 'Unavailable'}
-                          </td>
-                          <td>{check.status_code ?? '—'}</td>
-                          <td>
-                            {check.response_time_ms != null
-                              ? `${check.response_time_ms} ms`
-                              : '—'}
-                          </td>
-                          <td>
-                            {formatDateTime(check.checked_at)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+              {selectedMonitorUid && (
+                <section className="wm-history-panel" aria-labelledby="wm-history-title">
+                  <div className="wm-section-heading"><div><span className="process-kicker">CHECK HISTORY</span><h2 id="wm-history-title">Website checks</h2><p>Recent check records returned for the selected monitor session.</p></div>{monitorHistory.length > 0 && <span className="wm-history-count">{monitorHistory.length} rows returned</span>}</div>
+                  {loadingMonitor && monitorHistory.length === 0 && <div className="wm-page-state" role="status"><span className="dashboard-loader" />Loading check history...</div>}
+                  {monitorError && <div className="wm-feedback error" role="alert">{monitorError}</div>}
+                  {!loadingMonitor && !monitorError && monitorHistory.length === 0 && <div className="wm-page-state">No website checks have been recorded for this session yet.</div>}
+                  {monitorHistory.length > 0 && (
+                    <>
+                      {loadingMonitor && <p className="wm-refreshing-note" role="status">Refreshing check history...</p>}
+                      <div className="metric-grid wm-history-metrics">
+                        <MetricCard title="Checks in history" value={String(totalMonitorChecks)} change="Rows returned by history" icon="C" color="purple" />
+                        <MetricCard title="Successful checks" value={String(availableMonitorChecks)} change="Available responses" icon="OK" color="green" />
+                        <MetricCard title="Failed checks" value={String(unavailableMonitorChecks)} change="Unavailable responses" icon="!" color="orange" />
+                        {averageMonitorResponseTime != null && <MetricCard title="Average response" value={averageMonitorResponseTime.toFixed(0) + ' ms'} change="Checks with response time" icon="AVG" color="blue" />}
+                      </div>
+                      <div className="table-wrap wm-history-table-wrap">
+                        <table>
+                          <thead><tr><th>CHECKED URL</th><th>RESULT</th><th>HTTP STATUS</th><th>RESPONSE TIME</th><th>CHECKED AT</th><th>ERROR DETAILS</th></tr></thead>
+                          <tbody>
+                            {monitorHistory.map((check) => (
+                              <tr key={check.id}>
+                                <td className="wm-url-cell">{check.url}</td>
+                                <td><span className={check.is_available ? 'wm-check-status available' : 'wm-check-status unavailable'}><i />{check.is_available ? 'Available' : 'Unavailable'}</span></td>
+                                <td>{check.status_code ?? ''}</td>
+                                <td>{check.response_time_ms != null ? check.response_time_ms + ' ms' : ''}</td>
+                                <td><time dateTime={check.checked_at}>{formatDateTime(check.checked_at)}</time></td>
+                                <td className="wm-error-detail">{check.error_message ?? ''}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+                </section>
               )}
             </section>
           )}
         {activeNav === 'Process Monitor' && (
-          <section className="panel">
+          <section className="panel process-monitor-console">
             <div className="panel-header">
               <div>
-                <p className="eyebrow">PROCESS MONITOR</p>
-                <h2>Process Monitoring Sessions</h2>
-                <p className="subtitle">
-                  Monitor process activity and changes from your desktop agent.
-                </p>
-                {processMonitorActionError && (
-                  <div className="login-error">{processMonitorActionError}</div>
-                )}
+                <p className="process-kicker">PROCESS MONITOR</p>
+                <h2>Monitoring sessions</h2>
+                <p className="subtitle">Review session health, configuration, and process events reported by the selected desktop agent.</p>
               </div>
 
               <button
@@ -2300,19 +2141,32 @@ function App() {
                 onClick={() => {
                   setProcessMonitorFormOpen((current) => !current)
                   setCreateProcessMonitorError('')
+                  setProcessMonitorActionError('')
+                  setProcessMonitorActionSuccess('')
                 }}
+                disabled={creatingProcessMonitor}
               >
-                + Create Monitor
+                {processMonitorFormOpen ? 'Close form' : '+ Create monitor'}
               </button>
             </div>
 
-            <div className="page-heading-actions">
+          {processMonitorActionError && <div className="pm-feedback error" role="alert">{processMonitorActionError}</div>}
+            {processMonitorActionSuccess && <div className="pm-feedback success" role="status">{processMonitorActionSuccess}</div>}
+
+            <div className="pm-agent-context">
+              <div className="pm-agent-icon"><Cpu size={17} /></div>
+              <div className="pm-agent-name"><span>MONITORED AGENT</span><strong>{selectedProcessMonitorAgent?.name ?? (selectedProcessMonitorSession?.agent_id ? 'Agent unavailable' : 'No agent linked')}</strong><small>{selectedProcessMonitorAgent?.hostname ?? (selectedProcessMonitorSession ? 'Agent details are not available' : 'Choose a process monitoring session')}</small></div>
+              <span className={`pm-status-pill ${selectedProcessMonitorSession?.status.toLowerCase() ?? 'unknown'}`}><i />{selectedProcessMonitorSession?.status ?? 'No session selected'}</span>
+            </div>
+
+            <div className="pm-session-toolbar">
+              <label className="pm-session-select-label" htmlFor="process-monitor-session">MONITOR SESSION</label>
               <select
+                id="process-monitor-session"
                 aria-label="Select process monitoring session"
                 value={selectedProcessMonitorUid}
-                onChange={(event) =>
-                  setSelectedProcessMonitorUid(event.target.value)
-                }
+                disabled={processMonitorActionLoading}
+                onChange={(event) => { setSelectedProcessMonitorUid(event.target.value); setProcessMonitorActionError(''); setProcessMonitorActionSuccess(''); setProcessEventPage(0) }}
               >
                 <option value="">Select a process monitoring session</option>
                 {processMonitorSessions.map((session) => (
@@ -2322,69 +2176,13 @@ function App() {
                 ))}
               </select>
 
-              <button
-                className="primary-button"
-                type="button"
-                onClick={() => handleProcessMonitorAction('start')}
-                disabled={
-                  !selectedProcessMonitorUid ||
-                  processMonitorActionLoading ||
-                  processMonitorSessions.find(
-                    (session) =>
-                      session.session_uid === selectedProcessMonitorUid,
-                  )?.status === 'running'
-                }
-              >
-                Start
-              </button>
-
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => handleProcessMonitorAction('pause')}
-                disabled={
-                  !selectedProcessMonitorUid ||
-                  processMonitorActionLoading ||
-                  processMonitorSessions.find(
-                    (session) =>
-                      session.session_uid === selectedProcessMonitorUid,
-                  )?.status !== 'running'
-                }
-              >
-                Pause
-              </button>
-
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => handleProcessMonitorAction('resume')}
-                disabled={
-                  !selectedProcessMonitorUid ||
-                  processMonitorActionLoading ||
-                  processMonitorSessions.find(
-                    (session) =>
-                      session.session_uid === selectedProcessMonitorUid,
-                  )?.status !== 'paused'
-                }
-              >
-                Resume
-              </button>
-
-              <button
-                className="text-button"
-                type="button"
-                onClick={() => handleProcessMonitorAction('stop')}
-                disabled={
-                  !selectedProcessMonitorUid ||
-                  processMonitorActionLoading ||
-                  processMonitorSessions.find(
-                    (session) =>
-                      session.session_uid === selectedProcessMonitorUid,
-                  )?.status !== 'running'
-                }
-              >
-                Stop
-              </button>
+              <div className="pm-session-actions">
+                {processMonitorCanStart && <button className="primary-button" type="button" onClick={() => handleProcessMonitorAction('start')} disabled={processMonitorActionLoading}>{processMonitorOperation === 'start' ? 'Starting...' : 'Start'}</button>}
+                {processMonitorCanPause && <button className="text-button" type="button" onClick={() => handleProcessMonitorAction('pause')} disabled={processMonitorActionLoading}>{processMonitorOperation === 'pause' ? 'Pausing...' : 'Pause'}</button>}
+                {processMonitorCanResume && <button className="primary-button" type="button" onClick={() => handleProcessMonitorAction('resume')} disabled={processMonitorActionLoading}>{processMonitorOperation === 'resume' ? 'Resuming...' : 'Resume'}</button>}
+                {processMonitorCanStop && <button className="pm-stop-button" type="button" onClick={() => handleProcessMonitorAction('stop')} disabled={processMonitorActionLoading}>{processMonitorOperation === 'stop' ? 'Stopping...' : 'Stop'}</button>}
+                {!selectedProcessMonitorSession && <span className="pm-toolbar-hint">Select a session to view its controls.</span>}
+              </div>
             </div>
             {processMonitorFormOpen && (
               <form
@@ -2394,10 +2192,10 @@ function App() {
                   handleCreateProcessMonitor()
                 }}
               >
-                <h3>Create Process Monitor</h3>
-
+                <div className="pm-form-heading"><span className="process-kicker">NEW SESSION</span><h3>Create process monitor</h3><p>Choose the agent, sampling interval, and process changes to track.</p></div>
+                <div className="pm-form-grid">
                 <label>
-                  Session name
+                  <span>Session name</span>
                   <input
                     type="text"
                     value={processMonitorName}
@@ -2409,7 +2207,7 @@ function App() {
                 </label>
 
                 <label>
-                  Desktop agent
+                  <span>Desktop agent</span>
                   <select
                     value={selectedAgentId ?? ''}
                     onChange={(event) =>
@@ -2429,7 +2227,7 @@ function App() {
                 </label>
 
                 <label>
-                  Monitoring interval (seconds)
+                  <span>Monitoring interval</span>
                   <input
                     type="number"
                     value={processMonitorInterval}
@@ -2441,45 +2239,19 @@ function App() {
                     step={1}
                     required
                   />
+                  <small>Choose an interval from 5 to 3600 seconds.</small>
                 </label>
+                </div>
 
-                <h4>Monitoring options</h4>
+                <fieldset className="pm-config-fieldset"><legend>Tracking options</legend><p>Choose which process changes are recorded by this monitor.</p><div className="pm-config-grid">
+                  <label className="pm-config-option"><input type="checkbox" checked={monitorCpu} onChange={(event) => setMonitorCpu(event.target.checked)} /><span><strong>CPU changes</strong><small>Record process CPU changes.</small></span></label>
+                  <label className="pm-config-option"><input type="checkbox" checked={monitorMemory} onChange={(event) => setMonitorMemory(event.target.checked)} /><span><strong>Memory changes</strong><small>Record process memory changes.</small></span></label>
+                  <label className="pm-config-option"><input type="checkbox" checked={monitorHealth} onChange={(event) => setMonitorHealth(event.target.checked)} /><span><strong>Process health</strong><small>Track reported process health.</small></span></label>
+                  <label className="pm-config-option"><input type="checkbox" checked={trackNewProcesses} onChange={(event) => setTrackNewProcesses(event.target.checked)} /><span><strong>New processes</strong><small>Track newly started processes.</small></span></label>
+                  <label className="pm-config-option"><input type="checkbox" checked={trackTerminatedProcesses} onChange={(event) => setTrackTerminatedProcesses(event.target.checked)} /><span><strong>Terminated processes</strong><small>Track processes that exit.</small></span></label>
+                </div></fieldset>
 
-                <label>
-                  <input type="checkbox" checked={monitorCpu}
-                    onChange={(event) => setMonitorCpu(event.target.checked)} />
-                  Monitor CPU changes
-                </label>
-
-                <label>
-                  <input type="checkbox" checked={monitorMemory}
-                    onChange={(event) => setMonitorMemory(event.target.checked)} />
-                  Monitor memory changes
-                </label>
-
-                <label>
-                  <input type="checkbox" checked={monitorHealth}
-                    onChange={(event) => setMonitorHealth(event.target.checked)} />
-                  Monitor process health
-                </label>
-
-                <label>
-                  <input type="checkbox" checked={trackNewProcesses}
-                    onChange={(event) => setTrackNewProcesses(event.target.checked)} />
-                  Track newly started processes
-                </label>
-
-                <label>
-                  <input type="checkbox" checked={trackTerminatedProcesses}
-                    onChange={(event) =>
-                      setTrackTerminatedProcesses(event.target.checked)
-                    } />
-                  Track terminated processes
-                </label>
-
-                {createProcessMonitorError && (
-                  <div className="login-error">{createProcessMonitorError}</div>
-                )}
+                {createProcessMonitorError && <div className="pm-feedback error" role="alert">{createProcessMonitorError}</div>}
 
                 <div className="page-heading-actions">
                   <button
@@ -2487,7 +2259,7 @@ function App() {
                     type="submit"
                     disabled={creatingProcessMonitor || agents.length === 0}
                   >
-                    {creatingProcessMonitor ? 'Creating...' : 'Create Monitor'}
+                    {creatingProcessMonitor ? 'Creating...' : 'Create monitor'}
                   </button>
 
                   <button
@@ -2502,19 +2274,17 @@ function App() {
               </form>
             )}
           {loadingProcessMonitor && (
-            <p className="subtitle">Loading process monitoring data...</p>
+            <div className="pm-page-state" role="status"><span className="dashboard-loader" />Loading process monitor data...</div>
           )}
 
-          {processMonitorError && (
-            <div className="login-error">{processMonitorError}</div>
+          {processMonitorError && !selectedProcessMonitorSession && (
+            <div className="pm-feedback error" role="alert">{processMonitorError}</div>
           )}
 
           {!loadingProcessMonitor &&
             !processMonitorError &&
             processMonitorSessions.length === 0 && (
-              <p className="subtitle">
-                No process monitoring sessions found. Create a monitor to get started.
-              </p>
+              <div className="pm-page-state">No process monitoring sessions found. Create a monitor to get started.</div>
             )}
 
           {processMonitorSessions.find(
@@ -2523,19 +2293,17 @@ function App() {
             <>
               <div className="metric-grid">
                 <MetricCard
-                  title="Total Events"
+                  title="Events on page"
                   value={String(processMonitorEvents.length)}
-                  change="Latest 100 recorded events"
+                  change={`Page ${processEventPage + 1} · ${PROCESS_EVENTS_PER_PAGE} per page`}
                   icon="◉"
                   color="purple"
                 />
 
                 <MetricCard
                   title="Monitoring Interval"
-                  value={`${processMonitorSessions.find(
-                    (session) => session.session_uid === selectedProcessMonitorUid,
-                  )?.task_config.interval_seconds ?? 10} sec`}
-                  change="Between snapshots"
+                  value={selectedProcessMonitorSession?.task_config.interval_seconds != null ? `${selectedProcessMonitorSession.task_config.interval_seconds} sec` : '—'}
+                  change="Configured between snapshots"
                   icon="◷"
                   color="blue"
                 />
@@ -2543,16 +2311,9 @@ function App() {
                 <MetricCard
                   title="Agent"
                   value={
-                    agents.find(
-                      (agent) =>
-                        agent.id ===
-                        processMonitorSessions.find(
-                          (session) =>
-                            session.session_uid === selectedProcessMonitorUid,
-                        )?.agent_id,
-                    )?.name ?? 'Unknown'
+                    selectedProcessMonitorAgent?.name ?? '—'
                   }
-                  change="Connected desktop agent"
+                  change={selectedProcessMonitorAgent?.hostname ?? 'Agent details unavailable'}
                   icon="⌘"
                   color="green"
                 />
@@ -2560,9 +2321,7 @@ function App() {
                 <MetricCard
                   title="Session Status"
                   value={
-                    processMonitorSessions.find(
-                      (session) => session.session_uid === selectedProcessMonitorUid,
-                    )?.status ?? 'Unknown'
+                    selectedProcessMonitorSession?.status ?? '—'
                   }
                   change="Current state"
                   icon="◎"
@@ -2570,7 +2329,12 @@ function App() {
                 />
               </div>
 
-              <div className="panel monitor-session-details">
+              <section className="pm-tracking-summary" aria-label="Session tracking configuration">
+                <div><span className="process-kicker">TRACKING CONFIGURATION</span><p>Settings reported by this session.</p></div>
+                {processMonitorTrackingOptions.length > 0 ? processMonitorTrackingOptions.map(([label, enabled]) => <div className={`pm-tracking-chip ${enabled === undefined ? 'not-reported' : enabled ? 'enabled' : 'disabled'}`} key={label}><span>{label}</span><strong>{enabled === undefined ? 'Not reported' : enabled ? 'On' : 'Off'}</strong></div>) : <span className="pm-tracking-empty">Select a session to view its tracking options.</span>}
+              </section>
+
+              <div className="panel monitor-session-details pm-events-panel">
                 <div className="panel-header">
                   <div>
                     <p className="eyebrow">PROCESS EVENT HISTORY</p>
@@ -2587,23 +2351,24 @@ function App() {
                     className="text-button"
                     type="button"
                     onClick={handleExportProcessMonitorCsv}
-                    disabled={
-                      !selectedProcessMonitorUid ||
-                      processMonitorActionLoading
-                    }
+                    disabled={!selectedProcessMonitorUid || processMonitorActionLoading}
                   >
-                    Export CSV
+                    {processMonitorOperation === 'export' ? 'Exporting...' : 'Export CSV'}
                   </button>
                 </div>
-                <div className="process-event-filters">
+                <div className="process-event-filters pm-event-filters" role="group" aria-label="Filter process events">
                   <button
+                    type="button"
+                    aria-pressed={processEventFilter === 'all'}
                     className={processEventFilter === 'all' ? 'active' : ''}
                     onClick={() => setProcessEventFilter('all')}
                   >
-                    All Events ({processMonitorEvents.length})
+                    All Events ({processMonitorEvents.length} on page)
                   </button>
 
                   <button
+                    type="button"
+                    aria-pressed={processEventFilter === 'process_started'}
                     className={processEventFilter === 'process_started' ? 'active' : ''}
                     onClick={() => setProcessEventFilter('process_started')}
                   >
@@ -2611,6 +2376,8 @@ function App() {
                   </button>
 
                   <button
+                    type="button"
+                    aria-pressed={processEventFilter === 'process_terminated'}
                     className={processEventFilter === 'process_terminated' ? 'active' : ''}
                     onClick={() => setProcessEventFilter('process_terminated')}
                   >
@@ -2618,6 +2385,8 @@ function App() {
                   </button>
 
                   <button
+                    type="button"
+                    aria-pressed={processEventFilter === 'process_changed'}
                     className={processEventFilter === 'process_changed' ? 'active' : ''}
                     onClick={() => setProcessEventFilter('process_changed')}
                   >
@@ -2625,11 +2394,16 @@ function App() {
                   </button>
                 </div>
 
-                {processMonitorEvents.length === 0 ? (
-                  <p className="subtitle">
-                    No process events recorded yet. Events will appear when monitored
-                    processes change.
-                  </p>
+                <div className="pm-events-meta"><span>{filteredProcessMonitorEvents.length} events on this page</span><span>Page {processEventPage + 1} · {PROCESS_EVENTS_PER_PAGE} per page</span></div>
+
+                {loadingProcessMonitor && processMonitorEvents.length === 0 ? (
+                  <div className="pm-event-state" role="status"><span className="dashboard-loader" />Loading process events...</div>
+                ) : processMonitorError ? (
+                  <div className="pm-event-state error" role="alert">{processMonitorError}</div>
+                ) : processMonitorEvents.length === 0 ? (
+                  <div className="pm-event-state">No process events are available on this page yet.</div>
+                ) : filteredProcessMonitorEvents.length === 0 ? (
+                  <div className="pm-event-state">No events match this filter on the current page.</div>
                 ) : (
                   <div className="table-container process-event-table-container">
                     <table>
@@ -2643,22 +2417,16 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {processMonitorEvents
-                          .filter((event) =>
-                            processEventFilter === 'all'
-                              ? true
-                              : event.event_type === processEventFilter,
-                          )
-                          .map((event) => (
+                        {filteredProcessMonitorEvents.map((event) => (
                           <tr key={event.id}>
                             <td>
                               <span className={`status-badge ${event.event_type}`}>
                                 {event.event_type.replaceAll('_', ' ')}
                               </span>
                             </td>
-                            <td>{event.process_name}</td>
+                            <td><div className="pm-event-process"><strong>{event.process_name}</strong><small>{event.process_create_time != null ? `Started ${new Date(event.process_create_time * 1000).toLocaleString()}` : 'Start time unavailable'}</small></div></td>
                             <td>{event.pid}</td>
-                            <td>{formatDateTime(event.recorded_at)}</td>
+                            <td><time dateTime={event.recorded_at}>{formatDateTime(event.recorded_at)}</time></td>
                             <td>
                               <div className="process-event-changes">
                                 {getProcessEventChanges(event).map((change, index) => (
@@ -2673,12 +2441,9 @@ function App() {
                   </div>
                 )}
 
-                {/* ADD PAGINATION HERE */}
                 <div className="process-event-pagination">
                   <span>
-                    Showing {processEventPage * PROCESS_EVENTS_PER_PAGE + 1}–
-                    {processEventPage * PROCESS_EVENTS_PER_PAGE + processMonitorEvents.length}
-                    {' '}events · Page {processEventPage + 1}
+                    Showing {processMonitorEvents.length === 0 ? 0 : processEventPage * PROCESS_EVENTS_PER_PAGE + 1} to {processEventPage * PROCESS_EVENTS_PER_PAGE + processMonitorEvents.length} events · Page {processEventPage + 1}
                   </span>
 
                   <div>
@@ -2704,126 +2469,38 @@ function App() {
           </section>
         )}
         {activeNav === 'Activity Logs' && (
-          <section className="panel activity-panel">
-            <div className="panel-header">
-              <div>
-                <h2>Activity Logs</h2>
-                <p>Latest 100 events for the selected agent</p>
-              </div>
-
-              <button
-                className="text-button"
-                onClick={() => setRefreshKey((current) => current + 1)}
-              >
-                Refresh
-              </button>
-            </div>
-
-            <div className="activity-list">
-              {loadingActivity ? (
-                <p className="subtitle">Loading activity...</p>
-              ) : activityError ? (
-                <p className="subtitle">{activityError}</p>
-              ) : activities.length === 0 ? (
-                <p className="subtitle">No activity recorded yet.</p>
-              ) : (
-                activities.map((activity) => (
-                  <div className="activity-item" key={activity.id}>
-                    <div className="activity-item-content">
-                      <strong>{activity.event_type}</strong>
-                      <p>{activity.message}</p>
-                      <small>
-                        {formatDateTime(activity.created_at)}
-                      </small>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
+          <ActivityLogsPage
+            agent={selectedAgent}
+            activities={activities.filter((activity) => activity.agent_id === selectedAgentId)}
+            loading={loadingActivity}
+            error={activityError}
+            onRefresh={() => setRefreshKey((current) => current + 1)}
+          />
         )}
         {activeNav === 'AI Assistant' && (
-          <section className="panel ai-panel">
-            <div className="panel-header ai-panel-header">
-              <div>
-                <h2>AI Assistant</h2>
-                <p>Ask about your agents, system health, activity, sessions, incidents, and notifications.</p>
-              </div>
-              <span className="ai-readonly-badge">Read only</span>
-            </div>
-
-            <div className="ai-conversation" aria-live="polite" aria-busy={aiLoading}>
-              {aiMessages.length === 0 ? (
-                <div className="ai-empty-state">
-                  <div className="ai-empty-icon" aria-hidden="true">✦</div>
-                  <h3>What would you like to know?</h3>
-                  <p>Your assistant uses the latest platform context to answer questions. It cannot change agent settings or perform actions.</p>
-                  <div className="ai-suggestions">
-                    {[
-                      'Give me a summary of my desktop agents.',
-                      'Are any of my agents offline?',
-                      'Show me recent agent activity.',
-                      'Are there any active website monitoring incidents?',
-                      'Summarize my unread notifications.',
-                      'Explain the current system resource usage.',
-                    ].map((prompt) => (
-                      <button className="ai-suggestion" key={prompt} type="button" disabled={aiLoading || !token} onClick={() => handleSendAIMessage(prompt)}>
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="ai-message-list">
-                  {aiMessages.map((message, index) => (
-                    <div key={`${index}-${message.role}`} className={`ai-message ${message.role}`}>
-                      <div className="ai-message-label">{message.role === 'user' ? 'You' : 'AI Assistant'}</div>
-                      <div className="ai-message-content">
-                        {message.role === 'assistant' ? (
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
-                        ) : message.content}
-                      </div>
-                    </div>
-                  ))}
-                  {aiLoading && <div className="ai-loading" role="status"><span className="ai-spinner" />Thinking through your platform data…</div>}
-                  <div ref={aiConversationEndRef} />
-                </div>
-              )}
-            </div>
-
-            {aiError && (
-              <div className="ai-error" role="alert">
-                <span>{aiError}</span>
-                {aiFailedMessage && token && <button type="button" onClick={() => handleSendAIMessage(aiFailedMessage, true)} disabled={aiLoading}>Retry</button>}
-              </div>
-            )}
-
-            <form className="ai-composer" onSubmit={(event) => { event.preventDefault(); void handleSendAIMessage() }}>
-              <textarea
-                className="ai-input"
-                value={aiInput}
-                onChange={(event) => setAiInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    void handleSendAIMessage()
-                  }
-                }}
-                placeholder="Ask about your desktop agents…"
-                aria-label="Message the AI Assistant"
-                rows={2}
-                disabled={aiLoading || !token}
-              />
-              <button className="primary-button ai-send-button" type="submit" disabled={!aiInput.trim() || aiLoading || !token}>
-                {aiLoading ? 'Sending…' : 'Send'}
-              </button>
-              <span className="ai-input-hint">Enter to send · Shift + Enter for a new line</span>
-            </form>
-          </section>
+          <AssistantPage
+            messages={aiMessages}
+            input={aiInput}
+            loading={aiLoading}
+            error={aiError}
+            failedMessage={aiFailedMessage}
+            canRetry={aiCanRetry}
+            serviceState={aiServiceState}
+            model={aiResponseModel}
+            onInputChange={setAiInput}
+            onSend={(message, isRetry) => { void handleSendAIMessage(message, isRetry) }}
+            onRetry={() => { void handleSendAIMessage(aiFailedMessage, true) }}
+          />
         )}
         {activeNav !== 'Website Monitor' &&
           activeNav !== 'Activity Logs' &&
-          activeNav !== 'AI Assistant' && (
+          activeNav !== 'AI Assistant' &&
+          activeNav !== 'Teams' &&
+          activeNav !== 'Approvals' &&
+          activeNav !== 'Notifications' &&
+          activeNav !== 'Capability Registry' &&
+          activeNav !== 'Profile' &&
+          activeNav !== 'Settings' && (
           <>
           {dashboardError && (
             <div className="login-error">
@@ -2849,402 +2526,86 @@ function App() {
             </div>
           )}
           {activeNav === 'Overview' && (
-            <>
-          <section className="metric-grid">
-            <MetricCard
-              title="CPU Usage"
-              value={
-                dashboard?.metrics?.cpu_usage != null
-                  ? `${dashboard.metrics.cpu_usage.toFixed(1)}%`
-                  : '—'
-              }
-              change="From selected agent"
-              icon="◉"
-              color="purple"
+            <DashboardPage
+              agent={selectedAgent ?? null}
+              overview={dashboard?.agent.id === selectedAgentId ? dashboard : null}
+              metricsHistory={metricsHistory}
+              activities={activities}
+              loadingDashboard={loadingDashboard}
+              loadingMetricsHistory={loadingMetricsHistory}
+              metricsHistoryError={metricsHistoryError}
+              loadingActivity={loadingActivity}
+              activityError={activityError}
+              healthyCount={healthyCount}
+              warningCount={warningCount}
+              criticalCount={criticalCount}
+              onRefresh={() => setRefreshKey((current) => current + 1)}
+              onViewProcesses={() => setActiveNav('Processes')}
+              onViewActivity={() => setActiveNav('Activity Logs')}
+              onOpenProcess={(process) => {
+                setSelectedProcess(process)
+                setActiveNav('Processes')
+              }}
             />
-
-            <MetricCard
-              title="Memory Usage"
-              value={
-                dashboard?.metrics?.memory_usage != null
-                  ? `${dashboard.metrics.memory_usage.toFixed(1)}%`
-                  : '—'
-              }
-              change={
-                dashboard?.metrics?.memory_total != null &&
-                dashboard.metrics.memory_available != null
-                  ? `${formatBytesToGB(
-                      dashboard.metrics.memory_total -
-                        dashboard.metrics.memory_available,
-                    )} of ${formatBytesToGB(
-                      dashboard.metrics.memory_total,
-                    )}`
-                  : 'From selected agent'
-              }
-              icon="▥"
-              color="blue"
-            />
-
-            <MetricCard
-              title="Active Processes"
-              value={
-                dashboard ? String(dashboard.process_count) : '—'
-              }
-              change="Latest process snapshot"
-              icon="▤"
-              color="green"
-            />
-
-            <MetricCard
-              title="Health Alerts"
-              value={dashboard ? String(alertCount) : '—'}
-              change="Warnings and critical processes"
-              icon="△"
-              color="orange"
-            />
-          </section>
-
-          <section className="panel resource-history-panel">
-            <div className="panel-header">
-              <div>
-                <h2>Resource Usage History</h2>
-                <p>CPU, memory and disk usage over the latest 100 samples</p>
-              </div>
-
-              <button
-                className="text-button"
-                onClick={() => setRefreshKey((current) => current + 1)}
-              >
-                Refresh
-              </button>
-            </div>
-
-            {loadingMetricsHistory ? (
-              <p className="subtitle">Loading resource history...</p>
-            ) : metricsHistoryError ? (
-              <p className="subtitle">{metricsHistoryError}</p>
-            ) : metricsHistory.length === 0 ? (
-              <p className="subtitle">
-                No resource history recorded yet.
-              </p>
-            ) : (
-              <div style={{ width: '100%', height: 320 }}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={metricsHistory}>
-                    <CartesianGrid strokeDasharray="3 3" />
-
-                    <XAxis
-                      dataKey="recorded_at"
-                      tickFormatter={(value) => formatTime(String(value))}
-                    />
-
-                    <YAxis domain={[0, 100]} unit="%" />
-
-                    <Tooltip
-                      labelFormatter={(value) => formatDateTime(String(value))}
-                      formatter={(value) => [
-                        `${Number(value).toFixed(1)}%`,
-                      ]}
-                    />
-
-                    <ChartLegend />
-
-                    <Line
-                      type="monotone"
-                      dataKey="cpu_usage"
-                      name="CPU"
-                      stroke="#8b5cf6"
-                      dot={false}
-                    />
-
-                    <Line
-                      type="monotone"
-                      dataKey="memory_usage"
-                      name="Memory"
-                      stroke="#3b82f6"
-                      dot={false}
-                    />
-
-                    <Line
-                      type="monotone"
-                      dataKey="disk_usage"
-                      name="Disk"
-                      stroke="#f59e0b"
-                      dot={false}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </section>
-          </>
           )}
           {activeNav === 'Processes' && (
-          <section className="content-grid">
-            <div className="panel process-panel">
+          <section className="processes-page">
+            <div className="process-agent-context">
+              <div className="process-agent-mark"><Cpu size={18} /></div>
+              <div><span className="process-kicker">SELECTED AGENT</span><strong>{selectedAgent?.name ?? 'No agent selected'}</strong><small>{selectedAgent?.hostname ?? 'Choose an agent to view its process snapshot'}</small></div>
+              <div className={`process-agent-status ${selectedAgent?.status.toLowerCase() === 'online' ? 'is-online' : selectedAgent?.status.toLowerCase() === 'offline' ? 'is-offline' : ''}`}><span />{selectedAgent?.status ?? 'Unavailable'}</div>
+              <div className="process-total"><span>Processes in snapshot</span><strong>{dashboard ? dashboard.process_count : '—'}</strong></div>
+            </div>
+            <section className="panel process-table-panel">
               <div className="panel-header">
-                <div>
-                  <h2>Process Monitor</h2>
-                  <p>Processes from the selected agent's latest snapshot</p>
-                </div>
-
-                <button
-                  className="text-button"
-                  onClick={() => setActiveNav('Processes')}
-                >
-                  View all <span>→</span>
-                </button>
+                <div><h2>Running processes</h2><p>Latest process snapshot from the selected desktop agent</p></div>
+                <span className="process-result-count">{filteredProcesses.length} shown</span>
               </div>
-
               <div className="process-toolbar">
-                <input
-                  className="search-input"
-                  placeholder="Search processes..."
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-
-                <select
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
-                >
-                  <option value="All">All</option>
-                  <option value="Healthy">Healthy</option>
-                  <option value="Warning">Warning</option>
-                  <option value="Critical">Critical</option>
+                <label className="process-search"><Search size={15} aria-hidden="true" /><input aria-label="Search processes by name or PID" placeholder="Search name or PID" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+                <select aria-label="Filter processes by health" value={filter} onChange={(event) => setFilter(event.target.value)}>
+                  <option value="All">All health</option><option value="Healthy">Healthy</option><option value="Warning">Warning</option><option value="Critical">Critical</option>
                 </select>
               </div>
-
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>PROCESS</th>
-                      <th>PID</th>
-                      <th>CPU</th>
-                      <th>MEMORY</th>
-                      <th>HEALTH</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {filteredProcesses.map((process) => {
-                      const health = normalizeHealth(process.health_status)
-                      const healthLabel =
-                        health === 'unknown'
-                          ? 'Unknown'
-                          : health.charAt(0).toUpperCase() + health.slice(1)
-
-                      const detail =
-                        process.health_reasons.length > 0
-                          ? process.health_reasons.join(' · ')
-                          : process.status || 'No health details reported'
-
-                      return (
-                        <tr
-                          key={`${process.pid}-${process.name}`}
-                          className="clickable-process-row"
-                          onClick={() => setSelectedProcess(process)}
-                        >
-                          <td>
-                            <div className="process-name">
-                              <span className="process-symbol">▣</span>
-                              <div>
-                                <strong>{process.name}</strong>
-                                <small>{detail}</small>
-                              </div>
-                            </div>
-                          </td>
-
-                          <td className="muted-cell">{process.pid}</td>
-                          <td>{process.cpu_percent.toFixed(1)}%</td>
-                          <td>
-                            {(process.memory_rss / 1024 ** 2).toFixed(1)} MB
-                          </td>
-                          <td>
-                            <HealthBadge status={healthLabel} />
-                          </td>
-                        </tr>
-                      )
-                    })}
-
-                    {filteredProcesses.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="empty-state">
-                          {loadingDashboard
-                            ? 'Loading process data...'
-                            : dashboard
-                              ? 'No matching processes found.'
-                              : 'No process snapshot available for this agent.'}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              {selectedProcess && (
-                <div className="process-details">
-                  <div className="panel-header">
-                    <div>
-                      <h2>Process Details</h2>
-                      <p>{selectedProcess.name}</p>
-                    </div>
-
-                    <button
-                      className="text-button"
-                      onClick={() => setSelectedProcess(null)}
-                    >
-                      Close
-                    </button>
-                  </div>
-
-                  <div className="process-details-grid">
-                    <div>
-                      <span>Process ID</span>
-                      <strong>{selectedProcess.pid}</strong>
-                    </div>
-
-                    <div>
-                      <span>CPU Usage</span>
-                      <strong>
-                        {selectedProcess.cpu_percent.toFixed(1)}%
-                      </strong>
-                    </div>
-
-                    <div>
-                      <span>Memory Usage</span>
-                      <strong>
-                        {(selectedProcess.memory_rss / 1024 ** 2).toFixed(1)} MB
-                      </strong>
-                    </div>
-
-                    <div>
-                      <span>Status</span>
-                      <strong>{selectedProcess.status || 'Unknown'}</strong>
-                    </div>
-
-                    <div>
-                      <span>Started</span>
-                      <strong>
-                        {selectedProcess.create_time
-                          ? new Date(
-                              selectedProcess.create_time * 1000,
-                            ).toLocaleString()
-                          : 'Unknown'}
-                      </strong>
-                    </div>
-
-                    <div>
-                      <span>Health</span>
-                      <strong>
-                        {selectedProcess.health_status || 'Unknown'}
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div className="process-health-reasons">
-                    <strong>Health Details</strong>
-                    <p>
-                      {selectedProcess.health_reasons.length > 0
-                        ? selectedProcess.health_reasons.join(' · ')
-                        : 'No health issues reported.'}
-                    </p>
-                  </div>
-                  <div className="process-actions">
-                    <button
-                      className="text-button"
-                      onClick={handleStopProcess}
-                      disabled={selectedProcess.create_time === null}
-                    >
-                      Stop Process
-                    </button>
-                  </div>
-                </div>
+              {loadingDashboard ? <div className="process-state" role="status">Loading process snapshot…</div> : dashboardError ? <div className="process-state process-state-error" role="alert">{dashboardError}</div> : !dashboard ? <div className="process-state">Select an agent to view its process snapshot.</div> : processes.length === 0 ? <div className="process-state">No processes were reported in the latest snapshot.</div> : filteredProcesses.length === 0 ? <div className="process-state">No processes match this search and health filter.</div> : (
+              <div className="table-wrap process-table-wrap"><table className="processes-table">
+                <thead><tr>
+                  {([['name', 'PROCESS'], ['pid', 'PID'], ['cpu_percent', 'CPU'], ['memory_rss', 'MEMORY']] as const).map(([key, label]) => <th key={key} aria-sort={processSort.key === key ? (processSort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}><button type="button" className="sort-header" onClick={() => toggleProcessSort(key)}>{label}{processSort.key === key ? (processSort.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />) : <span className="sort-placeholder">↕</span>}</button></th>)}
+                  <th>STATUS</th><th>HEALTH</th>
+                </tr></thead>
+                <tbody>{filteredProcesses.map((process) => {
+                  const health = normalizeHealth(process.health_status)
+                  const healthLabel = health === 'unknown' ? 'Unknown' : health.charAt(0).toUpperCase() + health.slice(1)
+                  return <tr key={`${process.pid}-${process.name}`} className={`clickable-process-row${selectedProcess?.pid === process.pid ? ' is-selected' : ''}`} onClick={() => { setSelectedProcess(process); setStopProcessState(null) }}>
+                    <td><div className="process-name"><span className="process-symbol"><Cpu size={14} /></span><div><strong>{process.name}</strong><small>{process.health_reasons[0] || 'Process snapshot detail'}</small></div></div></td>
+                    <td className="process-number">{process.pid}</td><td>{process.cpu_percent.toFixed(1)}%</td><td><span className="memory-value"><MemoryStick size={13} />{(process.memory_rss / 1024 ** 2).toFixed(1)} MB</span></td><td><span className={`process-status status-${process.status.toLowerCase()}`}>{process.status || 'Unknown'}</span></td><td><HealthBadge status={healthLabel} /></td>
+                  </tr>
+                })}</tbody>
+              </table></div>
               )}
-            </div>
-
-            <div className="side-panels">
-              <div className="panel health-panel">
-                <div className="panel-header">
-                  <div>
-                    <h2>Health Overview</h2>
-                    <p>Health status of reported processes</p>
-                  </div>
-                </div>
-
-                <div className="health-summary">
-                  <div className="health-ring">
-                    <strong>{healthyCount}</strong>
-                    <span>healthy</span>
-                  </div>
-
-                  <div className="health-legend">
-                    <Legend
-                      color="green"
-                      label="Healthy"
-                      value={String(healthyCount)}
-                    />
-                    <Legend
-                      color="orange"
-                      label="Warning"
-                      value={String(warningCount)}
-                    />
-                    <Legend
-                      color="red"
-                      label="Critical"
-                      value={String(criticalCount)}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="panel activity-panel">
-                <div className="panel-header">
-                  <div>
-                    <h2>Recent Activity</h2>
-                    <p>Agent event history</p>
-                  </div>
-
-                  <button
-                    className="text-button"
-                    onClick={() => setActiveNav('Activity Logs')}
-                  >
-                    View all
-                  </button>
-                </div>
-
-                <div className="activity-list">
-                  {loadingActivity ? (
-                    <p className="subtitle">Loading activity...</p>
-                  ) : activityError ? (
-                    <p className="subtitle">{activityError}</p>
-                  ) : activities.length === 0 ? (
-                    <p className="subtitle">No activity recorded yet.</p>
-                  ) : (
-                    activities.map((activity) => (
-                      <div className="activity-item" key={activity.id}>
-                        <div className="activity-item-content">
-                          <strong>{activity.event_type}</strong>
-                          <p>{activity.message}</p>
-                          <small>
-                            {formatDateTime(activity.created_at)}
-                          </small>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
+              {selectedProcess && <div className="process-details">
+                <div className="process-detail-heading"><div><span className="process-kicker">PROCESS DETAILS</span><h3>{selectedProcess.name}</h3><small>PID {selectedProcess.pid}</small></div><button className="text-button" type="button" onClick={() => { setSelectedProcess(null); setStopProcessState(null) }}>Close</button></div>
+                <div className="process-details-grid"><div><span>CPU usage</span><strong>{selectedProcess.cpu_percent.toFixed(1)}%</strong></div><div><span>Memory usage</span><strong>{(selectedProcess.memory_rss / 1024 ** 2).toFixed(1)} MB</strong></div><div><span>Status</span><strong>{selectedProcess.status || 'Unknown'}</strong></div><div><span>Health</span><strong>{selectedProcess.health_status || 'Unknown'}</strong></div><div><span>Started</span><strong>{selectedProcess.create_time ? new Date(selectedProcess.create_time * 1000).toLocaleString() : 'Unknown'}</strong></div></div>
+                <div className="process-health-reasons"><strong>Health details</strong><p>{selectedProcess.health_reasons.length > 0 ? selectedProcess.health_reasons.join(' · ') : 'No health issues reported.'}</p></div>
+                {stopProcessState && <div className={`stop-feedback ${stopProcessState.status}`} role={stopProcessState.status === 'failed' ? 'alert' : 'status'}>{stopProcessState.status === 'processing' && <span className="stop-spinner" aria-hidden="true" />}{stopProcessState.message}</div>}
+                <div className="process-actions"><button className="stop-process-button" type="button" onClick={handleStopProcess} disabled={stopProcessState?.status === 'processing' || selectedProcess.create_time === null}>{stopProcessState?.status === 'processing' ? 'Stopping process…' : 'Stop process'}</button></div>
+              </div>}
+            </section>
+            <div className="health-summary-strip"><span>Process health</span><div className="health-count healthy"><HealthBadge status="Healthy" /> <strong>{healthyCount}</strong></div><div className="health-count warning"><HealthBadge status="Warning" /> <strong>{warningCount}</strong></div><div className="health-count critical"><HealthBadge status="Critical" /> <strong>{criticalCount}</strong></div></div>
           </section>
           )}
 
           {activeNav === 'Health Monitor' && (
             <section className="health-monitor-page">
+              <div className="process-agent-context health-agent-context">
+                <div className="process-agent-mark"><Cpu size={18} /></div>
+                <div><span className="process-kicker">SYSTEM HEALTH · SELECTED AGENT</span><strong>{selectedAgent?.name ?? 'No agent selected'}</strong><small>{selectedAgent?.hostname ?? 'Choose an agent to view health'}</small></div>
+                <div className={`process-agent-status ${selectedAgent?.status.toLowerCase() === 'online' ? 'is-online' : selectedAgent?.status.toLowerCase() === 'offline' ? 'is-offline' : ''}`}><span />{selectedAgent?.status ?? 'Unavailable'}</div>
+              </div>
               <div className="metric-grid">
                 <MetricCard
                   title="Healthy Processes"
-                  value={String(healthyCount)}
+                  value={dashboard ? String(healthyCount) : '—'}
                   change="Running normally"
                   icon="✓"
                   color="green"
@@ -3252,7 +2613,7 @@ function App() {
 
                 <MetricCard
                   title="Warning Processes"
-                  value={String(warningCount)}
+                  value={dashboard ? String(warningCount) : '—'}
                   change="Need attention"
                   icon="△"
                   color="orange"
@@ -3260,7 +2621,7 @@ function App() {
 
                 <MetricCard
                   title="Critical Processes"
-                  value={String(criticalCount)}
+                  value={dashboard ? String(criticalCount) : '—'}
                   change="Unhealthy processes"
                   icon="!"
                   color="red"
@@ -3268,17 +2629,18 @@ function App() {
 
                 <MetricCard
                   title="Total Processes"
-                  value={String(processes.length)}
+                  value={dashboard ? String(processes.length) : '—'}
                   change="Latest process snapshot"
                   icon="▤"
                   color="blue"
                 />
               </div>
 
-              <section className="panel">
+              <section className="panel health-details-panel">
                 <div className="panel-header">
                   <div>
-                    <h2>Process Health Details</h2>
+                    <span className="process-kicker">LATEST SNAPSHOT</span>
+                    <h2>Process health details</h2>
                     <p>
                       Health status and reasons reported by your desktop agent
                     </p>
@@ -3286,26 +2648,19 @@ function App() {
                 </div>
 
                 {loadingDashboard ? (
-                  <p className="subtitle">Loading process health...</p>
+                  <div className="process-state" role="status">Loading process health…</div>
+                ) : dashboardError ? (
+                  <div className="process-state process-state-error" role="alert">{dashboardError}</div>
                 ) : !dashboard ? (
-                  <p className="subtitle">
-                    No process health data available for this agent.
-                  </p>
+                  <div className="process-state">Select an agent to view health details.</div>
                 ) : processes.length === 0 ? (
-                  <p className="subtitle">
-                    No processes were reported in the latest snapshot.
-                  </p>
+                  <div className="process-state">No processes were reported in the latest snapshot.</div>
                 ) : (
                   <div className="table-wrap">
                     <table>
                       <thead>
                         <tr>
-                          <th>Process</th>
-                          <th>PID</th>
-                          <th>CPU</th>
-                          <th>Memory</th>
-                          <th>Health</th>
-                          <th>Health Details</th>
+                          <th>PROCESS</th><th>PID</th><th>CPU</th><th>MEMORY</th><th>STATUS</th><th>HEALTH</th><th>HEALTH DETAILS</th>
                         </tr>
                       </thead>
 
@@ -3330,10 +2685,7 @@ function App() {
                             <tr
                               key={`${process.pid}-${process.name}`}
                             >
-                              <td>
-                                <strong>{process.name}</strong>
-                              </td>
-                              <td>{process.pid}</td>
+                              <td><strong>{process.name}</strong></td><td className="process-number">{process.pid}</td>
                               <td>
                                 {process.cpu_percent.toFixed(1)}%
                               </td>
@@ -3343,10 +2695,8 @@ function App() {
                                   1024 ** 2
                                 ).toFixed(1)} MB
                               </td>
-                              <td>
-                                <HealthBadge status={healthLabel} />
-                              </td>
-                              <td>{details}</td>
+                              <td><span className={`process-status status-${process.status.toLowerCase()}`}>{process.status || 'Unknown'}</span></td><td><HealthBadge status={healthLabel} /></td>
+                              <td className="health-detail-cell">{details}</td>
                             </tr>
                           )
                         })}
@@ -3358,112 +2708,16 @@ function App() {
             </section>
           )}
           {activeNav === 'Reports' && (
-            <section className="reports-page">
-              <div className="metric-grid">
-                <MetricCard
-                  title="Average CPU"
-                  value={averageCpu !== null ? `${averageCpu.toFixed(1)}%` : '—'}
-                  change="From recorded samples"
-                  icon="◉"
-                  color="purple"
-                />
-
-                <MetricCard
-                  title="Average Memory"
-                  value={averageMemory !== null ? `${averageMemory.toFixed(1)}%` : '—'}
-                  change="From recorded samples"
-                  icon="▥"
-                  color="blue"
-                />
-
-                <MetricCard
-                  title="Average Disk"
-                  value={averageDisk !== null ? `${averageDisk.toFixed(1)}%` : '—'}
-                  change="From recorded samples"
-                  icon="▤"
-                  color="green"
-                />
-
-                <MetricCard
-                  title="Health Alerts"
-                  value={dashboard ? String(alertCount) : '—'}
-                  change="Warnings and critical processes"
-                  icon="△"
-                  color="orange"
-                />
-              </div>
-
-              <section className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h2>Resource Usage Report</h2>
-                    <p>Latest recorded CPU, memory and disk measurements</p>
-                  </div>
-                </div>
-
-                {loadingMetricsHistory ? (
-                  <p className="subtitle">Loading report data...</p>
-                ) : metricsHistoryError ? (
-                  <p className="subtitle">{metricsHistoryError}</p>
-                ) : metricsHistory.length === 0 ? (
-                  <p className="subtitle">No resource history is available yet.</p>
-                ) : (
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Recorded At</th>
-                          <th>CPU</th>
-                          <th>Memory</th>
-                          <th>Disk</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {[...metricsHistory].reverse().slice(0, 10).map((item) => (
-                          <tr key={item.id}>
-                            <td>{formatDateTime(item.recorded_at)}</td>
-                            <td>{item.cpu_usage.toFixed(1)}%</td>
-                            <td>{item.memory_usage.toFixed(1)}%</td>
-                            <td>{item.disk_usage.toFixed(1)}%</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </section>
-
-              <section className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h2>Recent Activity Report</h2>
-                    <p>Recent events recorded for the selected desktop agent</p>
-                  </div>
-                </div>
-
-                {loadingActivity ? (
-                  <p className="subtitle">Loading activity report...</p>
-                ) : activityError ? (
-                  <p className="subtitle">{activityError}</p>
-                ) : activities.length === 0 ? (
-                  <p className="subtitle">No activity records are available yet.</p>
-                ) : (
-                  <div className="activity-list">
-                    {activities.slice(0, 10).map((activity) => (
-                      <div className="activity-item" key={activity.id}>
-                        <div className="activity-item-content">
-                          <strong>{activity.event_type}</strong>
-                          <p>{activity.message}</p>
-                          <small>
-                            {formatDateTime(activity.created_at)}
-                          </small>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </section>
+            <ReportsPage
+              agent={selectedAgent}
+              metricsHistory={metricsHistory}
+              activities={activities}
+              alertCount={dashboard?.agent.id === selectedAgentId ? alertCount : null}
+              loadingMetrics={loadingMetricsHistory}
+              metricsError={metricsHistoryError}
+              loadingActivity={loadingActivity}
+              activityError={activityError}
+            />
           )}
 
           <footer className="dashboard-footer">
@@ -3482,56 +2736,7 @@ function App() {
         </div>
       </main>
     </div>
-  )
-}
-
-function MetricCard({
-  title,
-  value,
-  change,
-  icon,
-  color,
-}: {
-  title: string
-  value: string
-  change: string
-  icon: string
-  color: string
-}) {
-  return (
-    <div className="metric-card">
-      <div className={`metric-icon ${color}`}>{icon}</div>
-      <p>{title}</p>
-      <div className="metric-value">{value}</div>
-      <span className="metric-change">{change}</span>
-    </div>
-  )
-}
-
-function HealthBadge({ status }: { status: string }) {
-  return (
-    <span className={`health-badge ${status.toLowerCase()}`}>
-      <span />
-      {status}
-    </span>
-  )
-}
-
-function Legend({
-  color,
-  label,
-  value,
-}: {
-  color: string
-  label: string
-  value: string
-}) {
-  return (
-    <div className="legend-item">
-      <span className={`legend-dot ${color}`} />
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </div>
+    </AppShell>
   )
 }
 
