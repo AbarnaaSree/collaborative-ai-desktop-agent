@@ -1,4 +1,17 @@
 const API_BASE = '/api/v1'
+export const API_SESSION_EXPIRED_EVENT = 'collaborative-agent:session-expired'
+
+async function apiError(response: Response, token: string): Promise<Error & { status: number }> {
+  const body = await response.json().catch(() => null)
+  const error = new Error(body?.detail || 'API request failed') as Error & { status: number }
+  error.status = response.status
+
+  if (response.status === 401 && token.trim().length > 0 && typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(API_SESSION_EXPIRED_EVENT))
+  }
+
+  return error
+}
 
 export interface LoginResponse {
   access_token: string
@@ -36,8 +49,7 @@ export async function apiRequest<T>(
   })
 
   if (!response.ok) {
-    const error = await response.json().catch(() => null)
-    throw new Error(error?.detail || 'API request failed')
+    throw await apiError(response, token)
   }
 
   return response.json()
@@ -57,10 +69,7 @@ export async function apiPostRequest<T>(
   })
 
   if (!response.ok) {
-    const error = await response.json().catch(() => null)
-    const requestError = new Error(error?.detail || 'API request failed')
-    Object.assign(requestError, { status: response.status })
-    throw requestError
+    throw await apiError(response, token)
   }
 
   return response.json()
@@ -81,10 +90,7 @@ export async function apiPatchRequest<T>(
   })
 
   if (!response.ok) {
-    const error = await response.json().catch(() => null)
-    const requestError = new Error(error?.detail || 'API request failed')
-    Object.assign(requestError, { status: response.status })
-    throw requestError
+    throw await apiError(response, token)
   }
 
   return response.json()
@@ -100,10 +106,7 @@ export async function apiDeleteRequest<T>(
   })
 
   if (!response.ok) {
-    const error = await response.json().catch(() => null)
-    const requestError = new Error(error?.detail || 'API request failed')
-    Object.assign(requestError, { status: response.status })
-    throw requestError
+    throw await apiError(response, token)
   }
 
   return response.json()

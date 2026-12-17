@@ -8,7 +8,7 @@ import type { ActivityLog, Agent, DashboardOverview, DashboardProcess, ResourceM
 import HealthBadge from './components/ui/HealthBadge'
 import MetricCard from './components/ui/MetricCard'
 import { AgentsPage, IncidentsPage, SessionsPage } from './components/dashboard/OperationsPages'
-import { apiRequest, apiPostRequest } from './api'
+import { API_SESSION_EXPIRED_EVENT, apiRequest, apiPostRequest } from './api'
 import { ArrowDown, ArrowUp, Cpu, Globe2, MemoryStick, Search } from 'lucide-react'
 import { ActivityLogsPage, AssistantPage, ReportsPage } from './components/dashboard/InsightsPages'
 import { ApprovalsPage, CapabilityRegistryPage, NotificationsPage, TeamsPage } from './components/dashboard/WorkspacePages'
@@ -245,6 +245,7 @@ function App() {
     useState<DashboardProcess | null>(null)
   const [processSort, setProcessSort] = useState<{ key: 'name' | 'pid' | 'cpu_percent' | 'memory_rss'; direction: 'asc' | 'desc' }>({ key: 'cpu_percent', direction: 'desc' })
   const [stopProcessState, setStopProcessState] = useState<{ status: 'processing' | 'succeeded' | 'failed' | 'pending'; message: string } | null>(null)
+  const stopProcessLock = useRef(false)
 
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgentId, setSelectedAgentId] = useState<number | null>(null)
@@ -364,6 +365,13 @@ function App() {
     setAiServiceState('unchecked')
     setAiResponseModel(null)
   }
+
+  useEffect(() => {
+    const expireSession = () => handleLogout()
+    window.addEventListener(API_SESSION_EXPIRED_EVENT, expireSession)
+    return () => window.removeEventListener(API_SESSION_EXPIRED_EVENT, expireSession)
+  }, [token])
+
   async function handleSendAIMessage(messageOverride?: string, isRetry = false) {
     const message = (messageOverride ?? aiInput).trim()
 
@@ -500,6 +508,7 @@ function App() {
   async function handleStopProcess() {
     if (
       stopProcessState?.status === 'processing' ||
+      stopProcessLock.current ||
       !selectedProcess ||
       selectedAgentId === null ||
       selectedProcess.create_time === null
@@ -513,6 +522,7 @@ function App() {
 
     if (!confirmed) return
 
+    stopProcessLock.current = true
     setStopProcessState({ status: 'processing', message: `Waiting for the agent to stop ${selectedProcess.name}…` })
     try {
       const result = await apiPostRequest<{ command_uid: string }>(
@@ -552,8 +562,16 @@ function App() {
 
       setRefreshKey((current) => current + 1)
     } catch (error) {
-      setStopProcessState({ status: 'failed', message: error instanceof Error ? error.message : 'Failed to queue or check the stop request.' })
+      const message = error instanceof Error ? error.message : 'Failed to queue or check the stop request.'
+      const status = error instanceof Error ? (error as Error & { status?: number }).status : undefined
+      setStopProcessState({
+        status: 'failed',
+        message: status === 404
+          ? `${message}. The backend uses this response for both a missing agent and denied access; no approval request was created.`
+          : message,
+      })
     } finally {
+      stopProcessLock.current = false
       setStopProcessState((current) => current?.status === 'processing' ? null : current)
     }
   }
