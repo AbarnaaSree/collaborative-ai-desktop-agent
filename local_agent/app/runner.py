@@ -57,6 +57,7 @@ def run_agent():
 
         latest_metrics = None
         latest_processes = None
+        latest_processes_complete = True
 
         metrics_pending = False
         processes_pending = False
@@ -178,6 +179,30 @@ def run_agent():
             if current_time - last_process >= process_interval:
                 try:
                     processes = collect_process_snapshot()
+                    latest_processes_complete = getattr(
+                        processes, "is_complete", True
+                    )
+                    observed_count = getattr(
+                        processes, "observed_process_count", len(processes)
+                    )
+                    skipped_count = getattr(
+                        processes, "skipped_process_count", 0
+                    )
+                    truncated_count = getattr(
+                        processes,
+                        "truncated_process_count",
+                        max(0, observed_count - len(processes)),
+                    )
+
+                    if not latest_processes_complete:
+                        logger.warning(
+                            "Partial process snapshot collected | Included: %s | "
+                            "Accessible: %s | Truncated: %s | Skipped: %s",
+                            len(processes),
+                            observed_count,
+                            truncated_count,
+                            skipped_count,
+                        )
 
                     if processes:
                         metrics = (
@@ -204,7 +229,7 @@ def run_agent():
                         ]
 
                     latest_processes = processes
-                    processes_pending = bool(processes)
+                    processes_pending = True
 
                     logger.info(
                         "Local process snapshot collected | Count: %s",
@@ -212,6 +237,8 @@ def run_agent():
                     )
 
                 except Exception:
+                    latest_processes = None
+                    processes_pending = False
                     logger.exception("Local process collection failed")
 
                 last_process = time.monotonic()
@@ -236,7 +263,7 @@ def run_agent():
                         if latest_metrics is not None:
                             metrics_pending = True
 
-                        if latest_processes:
+                        if latest_processes is not None:
                             processes_pending = True
 
                         logger.info(
@@ -332,10 +359,11 @@ def run_agent():
 
             # Submit the latest collected process snapshot.
 
-            if processes_pending and latest_processes:
+            if processes_pending and latest_processes is not None:
                 try:
                     response = client.submit_process_snapshot(
-                        latest_processes
+                        latest_processes,
+                        is_complete=latest_processes_complete,
                     )
 
                     logger.info(
@@ -347,6 +375,19 @@ def run_agent():
 
                     processes_pending = False
 
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code in {401, 403} or reconnect.is_retryable(exc):
+                        handle_backend_failure(
+                            exc,
+                            "Process snapshot submission",
+                        )
+                    else:
+                        processes_pending = False
+                        logger.error(
+                            "Process snapshot rejected by backend | HTTP %s. "
+                            "This snapshot was discarded; collection will continue.",
+                            exc.response.status_code,
+                        )
                 except Exception as exc:
                     handle_backend_failure(
                         exc,

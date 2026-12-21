@@ -20,6 +20,7 @@ class AgentProcessSnapshotCreate(BaseModel):
     """A batch of processes collected during one monitoring snapshot."""
 
     processes: list[AgentProcessCreate] = Field(max_length=2000)
+    is_complete: bool = True
 
 
 class AgentProcessSnapshotResponse(BaseModel):
@@ -27,6 +28,7 @@ class AgentProcessSnapshotResponse(BaseModel):
 
     snapshot_uid: UUID
     process_count: int
+    is_complete: bool = True
 
 class AgentProcessResponse(BaseModel):
     """A process included in a retrieved snapshot."""
@@ -49,6 +51,7 @@ class AgentProcessSnapshotDetailResponse(BaseModel):
     snapshot_uid: UUID
     recorded_at: datetime
     process_count: int
+    is_complete: bool = True
     processes: list[AgentProcessResponse]
 
 class AgentProcessSnapshotHistoryItem(BaseModel):
@@ -57,6 +60,7 @@ class AgentProcessSnapshotHistoryItem(BaseModel):
     snapshot_uid: UUID
     recorded_at: datetime
     process_count: int
+    is_complete: bool = True
 
 class AgentProcessComparisonItem(BaseModel):
     """Compare one process across two snapshots."""
@@ -75,6 +79,8 @@ class AgentProcessSnapshotComparisonResponse(BaseModel):
     second_snapshot_uid: UUID
     first_recorded_at: datetime
     second_recorded_at: datetime
+    first_is_complete: bool = True
+    second_is_complete: bool = True
 
     added_processes: list[AgentProcessResponse]
     removed_processes: list[AgentProcessResponse]

@@ -106,6 +106,8 @@ def compare_process_data(
     previous_processes: list[AgentProcess],
     current_processes: list[AgentProcess],
     task_config: dict,
+    previous_snapshot_complete: bool = True,
+    current_snapshot_complete: bool = True,
 ) -> list[dict]:
     """Detect process starts, terminations and monitored changes."""
 
@@ -133,7 +135,7 @@ def compare_process_data(
         }
 
     # Detect newly started processes.
-    if task_config.get("track_new_processes", True):
+    if previous_snapshot_complete and task_config.get("track_new_processes", True):
         for identity, current in current_by_identity.items():
             if identity not in previous_by_identity:
                 events.append({
@@ -146,7 +148,7 @@ def compare_process_data(
                 })
 
     # Detect terminated processes.
-    if task_config.get("track_terminated_processes", True):
+    if current_snapshot_complete and task_config.get("track_terminated_processes", True):
         for identity, previous in previous_by_identity.items():
             if identity not in current_by_identity:
                 events.append({
@@ -226,6 +228,7 @@ def save_process_monitor_events(
     task_config: dict,
     worker_id: str | None = None,
     execution_token: str | None = None,
+    previous_snapshot_complete: bool = True,
 ) -> bool:
     """Compare snapshots, persist events and advance the session cursor."""
 
@@ -254,6 +257,8 @@ def save_process_monitor_events(
             previous_processes,
             current_processes,
             task_config,
+            previous_snapshot_complete=previous_snapshot_complete,
+            current_snapshot_complete=snapshot_record.is_complete,
         )
 
         for event in events:
@@ -276,6 +281,7 @@ def save_process_monitor_events(
         result.update({
             "last_snapshot_id": snapshot_record.id,
             "last_snapshot_uid": snapshot_record.snapshot_uid,
+            "latest_snapshot_complete": snapshot_record.is_complete,
             "latest_snapshot_at": (
                 snapshot_record.recorded_at.isoformat()
                 if snapshot_record.recorded_at
@@ -345,6 +351,7 @@ def establish_process_monitor_baseline(
             "last_snapshot_id": snapshot_record.id,
             "last_snapshot_uid": snapshot_record.snapshot_uid,
             "baseline_snapshot_uid": snapshot_record.snapshot_uid,
+            "latest_snapshot_complete": snapshot_record.is_complete,
             "baseline_pending": False,
             "latest_snapshot_at": (
                 snapshot_record.recorded_at.isoformat()
@@ -408,6 +415,7 @@ def execute_process_monitor_poll(
                 return True
 
             baseline = latest_snapshot
+            previous_snapshot_complete = None
 
         else:
             baseline = None
@@ -441,6 +449,7 @@ def execute_process_monitor_poll(
             )
 
             snapshot_batches = []
+            previous_snapshot_complete = previous_snapshot.is_complete
 
             for snapshot in new_snapshots:
                 current_processes = get_process_snapshot_by_uid(
@@ -455,10 +464,17 @@ def execute_process_monitor_poll(
                     )
 
                 snapshot_batches.append(
-                    (snapshot, previous_processes, current_processes)
+                    (
+                        snapshot,
+                        previous_processes,
+                        current_processes,
+                        previous_snapshot_complete,
+                    )
                 )
 
                 previous_processes = current_processes
+                previous_snapshot_complete = snapshot.is_complete
+                previous_snapshot = snapshot
 
     finally:
         db.close()
@@ -472,7 +488,12 @@ def execute_process_monitor_poll(
         )
 
     # Process every new snapshot in ascending ID order.
-    for snapshot, previous_processes, current_processes in snapshot_batches:
+    for (
+        snapshot,
+        previous_processes,
+        current_processes,
+        previous_snapshot_complete,
+    ) in snapshot_batches:
         if not save_process_monitor_events(
             session_uid=session_uid,
             snapshot_record=snapshot,
@@ -481,6 +502,7 @@ def execute_process_monitor_poll(
             task_config=result.get("task_config", {}),
             worker_id=worker_id,
             execution_token=execution_token,
+            previous_snapshot_complete=previous_snapshot_complete,
         ):
             return False
 

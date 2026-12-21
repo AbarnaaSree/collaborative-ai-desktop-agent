@@ -3,11 +3,13 @@ from datetime import datetime
 
 from sqlalchemy import (
     DateTime,
+    Boolean,
     ForeignKey,
     Index,
     Integer,
     String,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +42,13 @@ class AgentProcessSnapshot(Base):
     process_count: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
+    )
+
+    is_complete: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=true(),
     )
 
     recorded_at: Mapped[datetime] = mapped_column(

@@ -552,6 +552,24 @@ def test_compare_process_data_detects_terminated_process():
     assert events[0]["event_type"] == "process_terminated"
     assert events[0]["pid"] == 101
 
+
+def test_incomplete_snapshots_do_not_create_false_start_or_termination_events():
+    started_from_partial_baseline = session_runner.compare_process_data(
+        [],
+        [make_process(101)],
+        {},
+        previous_snapshot_complete=False,
+    )
+    terminated_from_partial_current = session_runner.compare_process_data(
+        [make_process(101)],
+        [],
+        {},
+        current_snapshot_complete=False,
+    )
+
+    assert started_from_partial_baseline == []
+    assert terminated_from_partial_current == []
+
 def test_compare_process_data_detects_resource_changes():
     previous = [
         make_process(101, cpu_percent=10.0, memory_rss=1024)

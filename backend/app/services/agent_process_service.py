@@ -88,6 +88,7 @@ def store_process_snapshot(
         snapshot_uid=snapshot_uid,
         agent_id=agent_id,
         process_count=len(process_records),
+        is_complete=snapshot.is_complete,
     )
 
     db.add(snapshot_record)
@@ -149,6 +150,7 @@ def get_process_snapshot_history(
             "snapshot_uid": snapshot.snapshot_uid,
             "recorded_at": snapshot.recorded_at,
             "process_count": snapshot.process_count,
+            "is_complete": snapshot.is_complete,
         }
         for snapshot in snapshots
     ]
@@ -235,17 +237,25 @@ def compare_process_snapshots(
         for process in second_snapshot
     }
 
-    added_processes = [
-        process
-        for identity, process in second_by_identity.items()
-        if identity not in first_by_identity
-    ]
+    added_processes = (
+        [
+            process
+            for identity, process in second_by_identity.items()
+            if identity not in first_by_identity
+        ]
+        if first_snapshot_record.is_complete
+        else []
+    )
 
-    removed_processes = [
-        process
-        for identity, process in first_by_identity.items()
-        if identity not in second_by_identity
-    ]
+    removed_processes = (
+        [
+            process
+            for identity, process in first_by_identity.items()
+            if identity not in second_by_identity
+        ]
+        if second_snapshot_record.is_complete
+        else []
+    )
 
     changed_processes = []
     unchanged_processes = []
@@ -278,6 +288,8 @@ def compare_process_snapshots(
         "second_snapshot_uid": second_snapshot_uid,
         "first_recorded_at": first_snapshot_record.recorded_at,
         "second_recorded_at": second_snapshot_record.recorded_at,
+        "first_is_complete": first_snapshot_record.is_complete,
+        "second_is_complete": second_snapshot_record.is_complete,
         "added_processes": added_processes,
         "removed_processes": removed_processes,
         "changed_processes": changed_processes,

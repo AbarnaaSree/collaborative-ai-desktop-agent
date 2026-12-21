@@ -9,6 +9,7 @@ from local_agent.app.errors import (
     AgentAuthenticationError,
     AUTHENTICATION_FAILURE_EXIT_CODE,
 )
+from local_agent.monitoring.process_monitor import ProcessSnapshot
 
 @pytest.fixture(autouse=True)
 def isolated_command_store(tmp_path, monkeypatch):
@@ -373,12 +374,14 @@ def test_latest_metrics_and_processes_are_submitted_after_reconnection(
         {"memory_total": 4096, "sample": 1},
         {"memory_total": 4096, "sample": 2},
         {"memory_total": 4096, "sample": 3},
+        {"memory_total": 4096, "sample": 4},
     ]
 
     process_samples = [
         [{"pid": 101, "name": "process-1"}],
         [{"pid": 102, "name": "process-2"}],
         [{"pid": 103, "name": "process-3"}],
+        [{"pid": 104, "name": "process-4"}],
     ]
 
     mock_evaluate_health.return_value = [
@@ -453,8 +456,8 @@ def test_latest_metrics_and_processes_are_submitted_after_reconnection(
         with pytest.raises(StopRunnerLoop):
             runner.run_agent()
 
-    assert metrics_index["value"] == 3
-    assert process_index["value"] == 3
+    assert metrics_index["value"] == 4
+    assert process_index["value"] == 4
 
     mock_client.send_heartbeat.assert_called_once()
     assert mock_client.report_capabilities.call_count == 2
@@ -467,10 +470,145 @@ def test_latest_metrics_and_processes_are_submitted_after_reconnection(
         mock_client.submit_process_snapshot.call_args.args[0]
     )
 
-    assert submitted_processes[0]["pid"] == 103
+    assert submitted_processes[0]["pid"] == 104
     assert submitted_processes[0]["health_status"] == "healthy"
 
     mock_client.close.assert_called_once()
+
+
+@patch("local_agent.app.runner.evaluate_process_health")
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_runner_submits_incomplete_snapshot_and_continues(
+    mock_client_class, mock_evaluate_health, caplog
+):
+    mock_client = mock_client_class.return_value
+    mock_client.report_capabilities.return_value = {"capabilities": []}
+    mock_client.send_heartbeat.return_value = {"status": "online"}
+    mock_client.get_pending_commands.return_value = []
+    mock_evaluate_health.return_value = [
+        {"health_status": "healthy", "reasons": []}
+    ]
+    partial_snapshot = ProcessSnapshot(
+        [{
+            "pid": 123,
+            "name": "busy-process",
+            "status": "running",
+            "cpu_percent": 95.0,
+            "memory_rss": 1024,
+            "create_time": 1234.0,
+        }],
+        observed_process_count=2005,
+        skipped_process_count=2,
+    )
+
+    with (
+        patch.object(runner, "collect_system_metrics", return_value={"memory_total": 1024}),
+        patch.object(runner, "collect_process_snapshot", return_value=partial_snapshot),
+        patch.object(runner.time, "monotonic", return_value=1000.0),
+        patch.object(runner.time, "sleep", side_effect=StopRunnerLoop),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    mock_client.submit_process_snapshot.assert_called_once()
+    submitted_processes = mock_client.submit_process_snapshot.call_args.args[0]
+    assert [process["pid"] for process in submitted_processes] == [123]
+    assert mock_client.submit_process_snapshot.call_args.kwargs["is_complete"] is False
+    assert "Partial process snapshot collected" in caplog.text
+    mock_client.close.assert_called_once()
+
+
+@patch("local_agent.app.runner.evaluate_process_health")
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_process_snapshot_validation_error_is_dropped_without_stopping_agent(
+    mock_client_class, mock_evaluate_health, caplog
+):
+    mock_client = mock_client_class.return_value
+    mock_client.report_capabilities.return_value = {"capabilities": []}
+    mock_client.send_heartbeat.return_value = {"status": "online"}
+    mock_client.get_pending_commands.return_value = []
+    mock_evaluate_health.return_value = [
+        {"health_status": "healthy", "reasons": []}
+    ]
+    request = httpx.Request("POST", "https://backend.example.com/processes")
+    response = httpx.Response(422, request=request)
+    mock_client.submit_process_snapshot.side_effect = httpx.HTTPStatusError(
+        "Unprocessable process snapshot", request=request, response=response
+    )
+    process = {
+        "pid": 123,
+        "name": "example",
+        "status": "running",
+        "cpu_percent": 1.0,
+        "memory_rss": 1024,
+        "create_time": 1234.0,
+    }
+
+    with (
+        patch.object(runner, "collect_system_metrics", return_value={"memory_total": 1024}),
+        patch.object(runner, "collect_process_snapshot", return_value=[process]),
+        patch.object(runner.time, "monotonic", return_value=1000.0),
+        patch.object(runner.time, "sleep", side_effect=StopRunnerLoop),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    mock_client.submit_process_snapshot.assert_called_once()
+    assert "HTTP 422" in caplog.text
+    mock_client.close.assert_called_once()
+
+
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_process_collection_exception_does_not_stop_agent(
+    mock_client_class, caplog
+):
+    mock_client = mock_client_class.return_value
+    mock_client.report_capabilities.return_value = {"capabilities": []}
+    mock_client.send_heartbeat.return_value = {"status": "online"}
+    mock_client.get_pending_commands.return_value = []
+
+    with (
+        patch.object(runner, "collect_system_metrics", return_value={}),
+        patch.object(
+            runner,
+            "collect_process_snapshot",
+            side_effect=RuntimeError("process enumeration failed"),
+        ),
+        patch.object(runner.time, "monotonic", return_value=1000.0),
+        patch.object(runner.time, "sleep", side_effect=StopRunnerLoop),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    mock_client.submit_process_snapshot.assert_not_called()
+    mock_client.close.assert_called_once()
+    assert "Local process collection failed" in caplog.text
+
+
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_runner_reports_an_empty_complete_snapshot(mock_client_class):
+    mock_client = mock_client_class.return_value
+    mock_client.report_capabilities.return_value = {"capabilities": []}
+    mock_client.send_heartbeat.return_value = {"status": "online"}
+    mock_client.get_pending_commands.return_value = []
+    empty_snapshot = ProcessSnapshot(
+        [],
+        observed_process_count=0,
+        skipped_process_count=0,
+    )
+
+    with (
+        patch.object(runner, "collect_system_metrics", return_value={}),
+        patch.object(runner, "collect_process_snapshot", return_value=empty_snapshot),
+        patch.object(runner.time, "monotonic", return_value=1000.0),
+        patch.object(runner.time, "sleep", side_effect=StopRunnerLoop),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    mock_client.submit_process_snapshot.assert_called_once_with(
+        [], is_complete=True
+    )
 
 @patch("local_agent.app.runner.AgentAPIClient")
 def test_runner_stops_on_non_retryable_backend_error(

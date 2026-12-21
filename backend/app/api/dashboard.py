@@ -6,7 +6,10 @@ from app.core.dependencies import get_current_user
 from app.models import User
 from app.services.agent_service import get_user_agents
 from app.services.agent_metric_service import get_agent_metrics
-from app.services.agent_process_service import get_latest_process_snapshot
+from app.services.agent_process_service import (
+    get_latest_process_snapshot_record,
+    get_process_snapshot_by_uid,
+)
 from app.schemas.activity_log import ActivityLogResponse
 from app.services.activity_log_service import get_recent_activity
 from app.schemas.resource_report import ResourceReportResponse
@@ -76,10 +79,19 @@ def get_dashboard_overview(
     )
     latest_metric = metrics_list[0] if metrics_list else None
 
-    processes = get_latest_process_snapshot(
+    latest_snapshot = get_latest_process_snapshot_record(
         db=db,
         agent_id=agent.id,
-    ) or []
+    )
+    processes = (
+        get_process_snapshot_by_uid(
+            db=db,
+            agent_id=agent.id,
+            snapshot_uid=latest_snapshot.snapshot_uid,
+        ) or []
+        if latest_snapshot
+        else []
+    )
 
     return {
         "agent": {
@@ -121,6 +133,9 @@ def get_dashboard_overview(
             for process in processes
         ],
         "process_count": len(processes),
+        "process_snapshot_complete": (
+            latest_snapshot.is_complete if latest_snapshot else None
+        ),
     }
 
 @router.get(

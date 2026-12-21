@@ -1,6 +1,7 @@
 
 import httpx
 
+from local_agent.app.constants import MAX_PROCESSES_PER_SNAPSHOT
 from local_agent.app.config import settings
 from local_agent.app.errors import AgentAuthenticationError, authentication_failure_message
 from cli.url_security import validate_base_url
@@ -69,14 +70,22 @@ class AgentAPIClient:
         """Submit system resource metrics to the backend."""
         return self._post("/api/v1/agents/metrics", json=metrics)
 
-    def submit_process_snapshot(self, processes: list[dict]) -> dict:
+    def submit_process_snapshot(
+        self,
+        processes: list[dict],
+        *,
+        is_complete: bool = True,
+    ) -> dict:
         """Submit a process snapshot to the backend."""
-        if not processes:
-            raise ValueError("Process snapshot must contain at least one process")
+        if len(processes) > MAX_PROCESSES_PER_SNAPSHOT:
+            raise ValueError(
+                "Process snapshot exceeds the backend limit of "
+                f"{MAX_PROCESSES_PER_SNAPSHOT} processes"
+            )
 
         return self._post(
             "/api/v1/agents/processes",
-            json={"processes": processes},
+            json={"processes": list(processes), "is_complete": is_complete},
         )
 
     def send_heartbeat(self) -> dict:

@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from local_agent.app.api_client import AgentAPIClient
+from local_agent.app.constants import MAX_PROCESSES_PER_SNAPSHOT
 from local_agent.app.errors import AgentAuthenticationError
 
 
@@ -314,13 +315,47 @@ def test_context_manager_closes_client(api_client):
     mock_http.close.assert_called_once()
 
 
-def test_empty_process_snapshot_rejected(api_client):
+def test_process_snapshot_payload_includes_collection_completeness(api_client):
+    client, mock_http, _ = api_client
+    processes = [{"pid": 1}, {"pid": 2}]
+
+    client.submit_process_snapshot(processes, is_complete=False)
+
+    mock_http.post.assert_called_once_with(
+        "http://localhost:8000/api/v1/agents/processes",
+        headers=expected_headers(),
+        json={"processes": processes, "is_complete": False},
+    )
+
+
+def test_empty_process_snapshot_can_be_reported(api_client):
     client, mock_http, _ = api_client
 
-    with pytest.raises(
-        ValueError,
-        match="Process snapshot must contain at least one process",
-    ):
-        client.submit_process_snapshot([])
+    client.submit_process_snapshot([], is_complete=False)
+
+    assert mock_http.post.call_args.kwargs["json"] == {
+        "processes": [],
+        "is_complete": False,
+    }
+
+
+def test_api_payload_accepts_exact_backend_process_limit(api_client):
+    client, mock_http, _ = api_client
+    processes = [{"pid": index + 1} for index in range(MAX_PROCESSES_PER_SNAPSHOT)]
+
+    client.submit_process_snapshot(processes)
+
+    assert len(mock_http.post.call_args.kwargs["json"]["processes"]) == 2000
+
+
+def test_api_client_never_sends_oversized_process_payload(api_client):
+    client, mock_http, _ = api_client
+    processes = [
+        {"pid": index + 1}
+        for index in range(MAX_PROCESSES_PER_SNAPSHOT + 1)
+    ]
+
+    with pytest.raises(ValueError, match="backend limit of 2000"):
+        client.submit_process_snapshot(processes)
 
     mock_http.post.assert_not_called()

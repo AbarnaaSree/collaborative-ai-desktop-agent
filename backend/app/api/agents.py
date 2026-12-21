@@ -577,12 +577,17 @@ def submit_process_snapshot(
         db=db,
         agent_id=current_agent.id,
         event_type="process_snapshot",
-        message=f"Process snapshot received: {process_count} processes",
+        message=(
+            f"Process snapshot received: {process_count} processes"
+            if snapshot_data.is_complete
+            else f"Partial process snapshot received: {process_count} processes"
+        ),
     )
 
     return AgentProcessSnapshotResponse(
         snapshot_uid=snapshot_uid,
         process_count=process_count,
+        is_complete=snapshot_data.is_complete,
     )
 
 
@@ -618,6 +623,7 @@ def latest_process_snapshot(
         snapshot_uid=snapshot_record.snapshot_uid,
         recorded_at=snapshot_record.recorded_at,
         process_count=snapshot_record.process_count,
+        is_complete=snapshot_record.is_complete,
         processes=[
             AgentProcessResponse(
                 pid=process.pid,
@@ -722,6 +728,7 @@ def get_process_snapshot(
         snapshot_uid=snapshot_record.snapshot_uid,
         recorded_at=snapshot_record.recorded_at,
         process_count=snapshot_record.process_count,
+        is_complete=snapshot_record.is_complete,
         processes=[
             AgentProcessResponse(
                 pid=process.pid,

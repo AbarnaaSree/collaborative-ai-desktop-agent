@@ -1148,6 +1148,31 @@ def test_submit_agent_process_snapshot_api(client):
     data = response.json()
     assert data["snapshot_uid"]
     assert data["process_count"] == 2
+    assert data["is_complete"] is True
+
+    partial_payload = sample_process_snapshot_payload()
+    partial_payload["is_complete"] = False
+    partial_response = client.post(
+        "/api/v1/agents/processes",
+        headers={"Authorization": f"Bearer {agent_token}"},
+        json=partial_payload,
+    )
+    assert partial_response.status_code == 201
+    assert partial_response.json()["is_complete"] is False
+
+    latest_response = client.get(
+        "/api/v1/agents/processes/latest",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+    assert latest_response.status_code == 200
+    assert latest_response.json()["is_complete"] is False
+
+    overview_response = client.get(
+        f"/api/v1/dashboard/overview/{agent_id}",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert overview_response.status_code == 200
+    assert overview_response.json()["process_snapshot_complete"] is False
 
     activity_response = client.get(
         f"/api/v1/dashboard/activity/{agent_id}?limit=10",

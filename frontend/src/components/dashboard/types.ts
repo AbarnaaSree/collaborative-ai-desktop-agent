@@ -35,6 +35,7 @@ export interface DashboardOverview {
   } | null
   processes: DashboardProcess[]
   process_count: number
+  process_snapshot_complete: boolean | null
 }
 
 export interface ActivityLog {

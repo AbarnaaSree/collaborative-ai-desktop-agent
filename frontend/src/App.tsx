@@ -2579,6 +2579,12 @@ function App() {
                 <div><h2>Running processes</h2><p>Latest process snapshot from the selected desktop agent</p></div>
                 <span className="process-result-count">{filteredProcesses.length} shown</span>
               </div>
+              {dashboard?.process_snapshot_complete === false && (
+                <p className="process-snapshot-warning" role="status">
+                  Partial process snapshot: up to 2,000 processes are reported,
+                  prioritized by CPU use and memory. Some processes may be inaccessible.
+                </p>
+              )}
               <div className="process-toolbar">
                 <label className="process-search"><Search size={15} aria-hidden="true" /><input aria-label="Search processes by name or PID" placeholder="Search name or PID" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
                 <select aria-label="Filter processes by health" value={filter} onChange={(event) => setFilter(event.target.value)}>
