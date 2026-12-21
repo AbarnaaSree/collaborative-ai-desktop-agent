@@ -1,4 +1,6 @@
 
+import logging
+from time import monotonic
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
@@ -8,6 +10,8 @@ from app.services.session_execution_coordinator import (
     claim_session,
     release_session,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SessionWorkerManager:
@@ -100,8 +104,13 @@ class SessionWorkerManager:
             _, stop_event, _, _ = worker
             stop_event.set()
 
-    def stop_all_and_wait(self) -> None:
-        """Signal all workers and wait for them to exit."""
+    def stop_all_and_wait(self, timeout_seconds: float = 10.0) -> None:
+        """Signal workers and wait up to one shared shutdown deadline.
+
+        Workers still running at the deadline retain their database lease;
+        shutdown does not clear ownership while a worker might still be active.
+        The lease can be recovered after its normal expiration.
+        """
 
         with self._lock:
             workers = list(self._workers.values())
@@ -109,8 +118,17 @@ class SessionWorkerManager:
         for _, stop_event, _, _ in workers:
             stop_event.set()
 
+        deadline = monotonic() + max(0.0, timeout_seconds)
         for thread, _, _, _ in workers:
-            thread.join()
+            thread.join(timeout=max(0.0, deadline - monotonic()))
+
+        unfinished = sum(thread.is_alive() for thread, _, _, _ in workers)
+        if unfinished:
+            logger.warning(
+                "Session worker shutdown grace period expired; "
+                "%s worker(s) still hold their leases.",
+                unfinished,
+            )
 
 
 session_worker_manager = SessionWorkerManager()

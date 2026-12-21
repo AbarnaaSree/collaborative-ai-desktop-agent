@@ -240,3 +240,40 @@ def test_stop_signals_worker_and_worker_exits(monkeypatch):
     manager.stop_all_and_wait()
 
     assert finished.is_set()
+
+
+def test_shutdown_wait_is_bounded_and_does_not_clear_active_worker(monkeypatch, caplog):
+    manager = SessionWorkerManager()
+    monkeypatch.setattr(
+        worker_manager_module,
+        "claim_session",
+        lambda db, session_uid, worker_id: "test-execution-token",
+    )
+    allow_exit = Event()
+    started = Event()
+
+    def unresponsive_worker(
+        session_uid,
+        stop_event,
+        worker_id,
+        execution_token,
+    ):
+        started.set()
+        allow_exit.wait()
+
+    monkeypatch.setattr(
+        worker_manager_module,
+        "execute_session",
+        unresponsive_worker,
+    )
+
+    assert manager.start("session-bounded-shutdown") is True
+    assert started.wait(timeout=2)
+
+    manager.stop_all_and_wait(timeout_seconds=0)
+
+    assert "still hold their leases" in caplog.text
+    assert manager._workers["session-bounded-shutdown"][0].is_alive()
+    allow_exit.set()
+    manager.stop_all_and_wait(timeout_seconds=2)
+    assert not manager._workers["session-bounded-shutdown"][0].is_alive()

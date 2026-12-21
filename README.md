@@ -1,5 +1,33 @@
 # Collaborative AI Desktop Agent Platform
 
+## Backend health probes
+
+- `GET /health/live` returns HTTP 200 when the API process can serve requests.
+  It does not check the database or background workers and returns only a
+  minimal status.
+- `GET /health/ready` returns HTTP 200 only after application startup, a
+  successful database `SELECT 1`, and recent successful cycles from the agent
+  monitor and session-recovery tasks. It returns HTTP 503 if any requirement
+  is not met. Its response contains component booleans only.
+- The existing `GET /health` response remains available for compatibility and
+  retains its prior behavior; deployment probes should use the dedicated
+  liveness and readiness routes.
+
+The database health probe has a two-second default deadline. SQLite and
+PostgreSQL/MySQL-compatible drivers receive a matching connection timeout
+where supported; PostgreSQL also gets a statement timeout for the probe query.
+Periodic-task freshness defaults to 90 seconds for agent monitoring and 30
+seconds for session recovery. These values and the ten-second session-worker
+shutdown grace period can be configured with `HEALTH_CHECK_TIMEOUT_SECONDS`,
+`AGENT_MONITOR_HEALTH_MAX_AGE_SECONDS`,
+`SESSION_RECOVERY_HEALTH_MAX_AGE_SECONDS`, and
+`SHUTDOWN_GRACE_SECONDS`. The recovery scan interval is configured with
+`SESSION_RECOVERY_INTERVAL_SECONDS`.
+
+Configure deployment liveness probes against `/health/live` and readiness
+probes against `/health/ready`; no deployment-specific probe configuration is
+included in this repository.
+
 An AI-powered desktop agent platform designed to monitor, understand, and automate desktop environments through intelligent, permission-controlled operations.
 
 ## Overview
