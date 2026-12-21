@@ -95,7 +95,7 @@ def register_and_login_session_user(client, email):
             "password": "TestPassword123!",
         },
     )
-    assert registration.status_code == 201
+    assert registration.status_code == 200
 
     login = client.post(
         "/api/v1/auth/login",

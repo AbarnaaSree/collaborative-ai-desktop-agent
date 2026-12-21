@@ -88,6 +88,51 @@ another machine or across a LAN, use an HTTPS endpoint with a trusted
 certificate (for example, a development reverse proxy); private LAN HTTP is
 not allowed.
 
+### Authentication abuse protection
+
+The backend records pseudonymous login failures and valid registration
+requests in its configured SQLAlchemy database. Defaults are 10 failed
+attempts per normalized account and 5 per IP/account pair per 15 minutes, with
+a separate 30-failure IP ceiling. Registration is limited to 5 valid requests
+per IP per hour. Configure these limits with `AUTH_LOGIN_WINDOW_SECONDS`,
+`AUTH_LOGIN_ACCOUNT_MAX_FAILED_ATTEMPTS`,
+`AUTH_LOGIN_IP_MAX_FAILED_ATTEMPTS`,
+`AUTH_LOGIN_IP_ACCOUNT_MAX_FAILED_ATTEMPTS`,
+`AUTH_REGISTRATION_WINDOW_SECONDS`, and
+`AUTH_REGISTRATION_IP_MAX_ATTEMPTS`.
+
+Admission and event recording use a short transaction serialized by a
+singleton row in the shared database. Login attempts reserve a slot before
+password verification; the transaction ends before password hashing. A
+successful attempt deletes its pending reservation, while a failure keeps it
+as a window event. Abandoned reservations expire after at most 60 seconds.
+Thus successful logins do not add to the failed-attempt count, and concurrent
+workers cannot all pass the same bucket check. Simultaneous valid logins can
+receive 429 briefly if all slots are reserved while their password checks are
+in flight. The singleton serializes authentication limiter updates globally,
+so use a shared production database and monitor write contention at scale.
+
+Apply both Alembic migrations before deployment. If rate-limit storage or its
+database lock is unavailable, authentication remains available and the limiter
+fails open with a credential-free warning. Validly shaped registration
+requests under the configured limit receive the same 200 response for new and
+duplicate accounts; clients
+no longer receive a user ID or profile from registration and should sign in
+afterward. Malformed login or registration bodies are rejected by schema
+validation before limiter/database work and do not consume a rate budget;
+request-volume protection for malformed traffic belongs at the trusted
+ingress. The limiter uses the ASGI peer address and does not read
+`X-Forwarded-For`; configure trusted proxy handling at the ASGI server only
+when requests can arrive exclusively through that proxy. Bucket identifiers
+are HMACs derived from `JWT_SECRET_KEY`, so changing that key clears effective
+rate-limit history. Successful login does not clear prior failed attempts.
+Registration hashes the submitted password before attempting the account
+insert, including for duplicate addresses, to reduce timing differences. The
+database still takes different insert/constraint paths for new and existing
+accounts, so response timing is not guaranteed to be indistinguishable and
+this should not be treated as complete protection against high-resolution,
+repeated timing analysis.
+
 ## License
 
 License to be decided.

@@ -62,7 +62,7 @@ def register_and_login(client, email):
         },
     )
 
-    assert registration.status_code == 201
+    assert registration.status_code == 200
 
     login = client.post(
         "/api/v1/auth/login",
@@ -74,7 +74,13 @@ def register_and_login(client, email):
 
     assert login.status_code == 200
 
-    return login.json()["access_token"], registration.json()["id"]
+    access_token = login.json()["access_token"]
+    current_user = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+    assert current_user.status_code == 200
+    return access_token, current_user.json()["id"]
 
 
 def create_test_notification(user_id, message="Agent went offline"):

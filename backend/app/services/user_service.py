@@ -1,4 +1,6 @@
 
+import secrets
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -8,6 +10,11 @@ from app.schemas.user import UserRegistrationRequest, UserLoginRequest
 from app.core.security import hash_password, verify_password
 
 
+# Spend the same password-hash work for unknown/inactive accounts as for
+# password verification against an active account.
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+
+
 def register_user(
     db: Session,
     user_data: UserRegistrationRequest,
@@ -15,20 +22,15 @@ def register_user(
     """Register a new platform user."""
 
     email = str(user_data.email).lower()
+    hashed_password = hash_password(user_data.password)
 
-    # Check whether the email is already registered
-    existing_user = db.scalar(
-        select(User).where(User.email == email)
-    )
-
-    if existing_user:
-        raise ValueError("Email is already registered")
-
-    # Create the user with a securely hashed password
+    # Attempt the insert in both the new-account and duplicate-account cases.
+    # This avoids an existence-check fast path and also makes the database's
+    # unique constraint authoritative when requests race.
     user = User(
         email=email,
         full_name=user_data.full_name,
-        hashed_password=hash_password(user_data.password),
+        hashed_password=hashed_password,
     )
 
     db.add(user)
@@ -57,8 +59,11 @@ def authenticate_user(
         select(User).where(User.email == email)
     )
 
-    # Reject invalid credentials or inactive accounts
+    # Reject invalid credentials or inactive accounts. Perform a real password
+    # hash verification on these paths too, reducing account-existence timing
+    # differences while keeping the public error response generic.
     if not user or not user.is_active:
+        verify_password(login_data.password, _DUMMY_PASSWORD_HASH)
         return None
 
     if not verify_password(

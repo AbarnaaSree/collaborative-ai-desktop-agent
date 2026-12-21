@@ -1,7 +1,7 @@
 
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -23,6 +23,13 @@ class Settings(BaseSettings):
 
     AGENT_HEARTBEAT_INTERVAL_SECONDS: int = 30
     AGENT_HEARTBEAT_TIMEOUT_SECONDS: int = 90
+
+    AUTH_LOGIN_WINDOW_SECONDS: int = Field(default=900, ge=1)
+    AUTH_LOGIN_ACCOUNT_MAX_FAILED_ATTEMPTS: int = Field(default=10, ge=1)
+    AUTH_LOGIN_IP_MAX_FAILED_ATTEMPTS: int = Field(default=30, ge=1)
+    AUTH_LOGIN_IP_ACCOUNT_MAX_FAILED_ATTEMPTS: int = Field(default=5, ge=1)
+    AUTH_REGISTRATION_WINDOW_SECONDS: int = Field(default=3600, ge=1)
+    AUTH_REGISTRATION_IP_MAX_ATTEMPTS: int = Field(default=5, ge=1)
 
     JWT_SECRET_KEY: SecretStr
 

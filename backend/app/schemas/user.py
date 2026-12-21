@@ -27,6 +27,12 @@ class UserResponse(BaseModel):
     is_active: bool
 
 
+class UserRegistrationAcknowledgement(BaseModel):
+    """Uniform response that does not disclose registration existence."""
+
+    message: str
+
+
 class TokenResponse(BaseModel):
     """Response schema for JWT authentication."""
 
