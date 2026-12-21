@@ -48,7 +48,12 @@ def show(value):
 
 @auth.command("login")
 def login(url: Optional[str] = typer.Option(None, "--url", help="Backend base URL")):
-    if url: set_backend_url(url)
+    if url:
+        try:
+            set_backend_url(url)
+        except ValueError as exc:
+            stderr_console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(2)
     email = typer.prompt("Email")
     password = typer.prompt("Password", hide_input=True)
     client = BackendClient()

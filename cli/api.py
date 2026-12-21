@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import httpx
 from cli.config import backend_url, get_token
+from cli.url_security import validate_base_url
 
 
 class APIError(RuntimeError):
@@ -13,7 +14,10 @@ class APIError(RuntimeError):
 
 class BackendClient:
     def __init__(self, base_url: str | None = None, token: str | None = None):
-        self.base_url = (base_url or backend_url()).rstrip("/")
+        try:
+            self.base_url = validate_base_url(base_url if base_url is not None else backend_url())
+        except ValueError as exc:
+            raise APIError(400, str(exc)) from None
         self.token = token if token is not None else get_token()
 
     def request(self, method: str, path: str, *, params=None, json=None, allow_unauthenticated: bool = False):

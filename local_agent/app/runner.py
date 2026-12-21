@@ -2,6 +2,8 @@
 import logging
 import time
 
+import httpx
+
 from local_agent.app.api_client import AgentAPIClient
 from local_agent.app.config import settings
 from local_agent.app.reconnect import ReconnectController
@@ -10,6 +12,11 @@ from local_agent.execution.process_executor import stop_process
 from local_agent.monitoring.health_monitor import evaluate_process_health
 from local_agent.monitoring.process_monitor import collect_process_snapshot
 from local_agent.app.command_result_store import CommandResultStore
+from local_agent.app.errors import (
+    AgentAuthenticationError,
+    AUTHENTICATION_FAILURE_EXIT_CODE,
+    authentication_failure_message,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -66,6 +73,14 @@ def run_agent():
             """Enter recovery mode and schedule retry after backend failure."""
 
             nonlocal connected
+
+            if isinstance(error, AgentAuthenticationError):
+                raise error
+
+            if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in {401, 403}:
+                raise AgentAuthenticationError(
+                    authentication_failure_message(error.response.status_code)
+                ) from None
 
             if not reconnect.is_retryable(error):
                 logger.critical(
@@ -418,8 +433,15 @@ def run_agent():
         logger.info("Desktop agent HTTP client closed")
 
 
-if __name__ == "__main__":
+def main():
     try:
         run_agent()
+    except AgentAuthenticationError as exc:
+        logger.error("%s", exc)
+        raise SystemExit(AUTHENTICATION_FAILURE_EXIT_CODE) from None
     except KeyboardInterrupt:
         logger.info("Desktop agent stopped by user")
+
+
+if __name__ == "__main__":
+    main()

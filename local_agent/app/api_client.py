@@ -2,13 +2,15 @@
 import httpx
 
 from local_agent.app.config import settings
+from local_agent.app.errors import AgentAuthenticationError, authentication_failure_message
+from cli.url_security import validate_base_url
 
 
 class AgentAPIClient:
     """HTTP client for communication with the central backend."""
 
     def __init__(self):
-        self.base_url = settings.AGENT_SERVER_URL.rstrip("/")
+        self.base_url = validate_base_url(settings.AGENT_SERVER_URL)
         self.timeout = settings.AGENT_REQUEST_TIMEOUT_SECONDS
         self._client = httpx.Client(timeout=self.timeout)
         self._closed = False
@@ -17,7 +19,10 @@ class AgentAPIClient:
         token = settings.AGENT_TOKEN.get_secret_value()
 
         if not token:
-            raise ValueError("Agent authentication token is not configured")
+            raise AgentAuthenticationError(
+                "AGENT_TOKEN is not configured. Set the agent credential, "
+                "then restart the desktop agent."
+            )
 
         return {
             "Authorization": f"Bearer {token}",
@@ -36,7 +41,7 @@ class AgentAPIClient:
             headers=self._get_headers(),
             **kwargs,
         )
-        response.raise_for_status()
+        self._raise_for_status(response)
         return response.json()
 
     def _get(self, endpoint: str) -> list[dict]:
@@ -46,8 +51,19 @@ class AgentAPIClient:
             f"{self.base_url}{endpoint}",
             headers=self._get_headers(),
         )
-        response.raise_for_status()
+        self._raise_for_status(response)
         return response.json()
+
+    @staticmethod
+    def _raise_for_status(response) -> None:
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {401, 403}:
+                raise AgentAuthenticationError(
+                    authentication_failure_message(exc.response.status_code)
+                ) from None
+            raise
 
     def submit_metrics(self, metrics: dict) -> dict:
         """Submit system resource metrics to the backend."""

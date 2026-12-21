@@ -36,6 +36,12 @@ while ($true) {
         break
     }
 
+    if ($AgentExitCode -eq 78) {
+        "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Authentication/configuration failure. Supervisor stopped. Correct the agent configuration and explicitly restart the supervisor." |
+            Out-File -FilePath $LogFile -Append -Encoding utf8
+        break
+    }
+
     "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Unexpected agent exit. Restarting in 5 seconds." |
         Out-File -FilePath $LogFile -Append -Encoding utf8
 

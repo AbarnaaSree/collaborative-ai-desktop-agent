@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from cli.url_security import validate_base_url
 
 SERVICE = "collab-agent"
 
@@ -65,10 +66,12 @@ def clear_token() -> None:
 
 
 def backend_url() -> str:
-    return os.environ.get("COLLAB_AGENT_URL", load_config().get("backend_url", "http://127.0.0.1:8000")).rstrip("/")
+    value = os.environ.get("COLLAB_AGENT_URL", load_config().get("backend_url", "http://127.0.0.1:8000"))
+    return validate_base_url(value)
 
 
 def set_backend_url(url: str) -> None:
+    url = validate_base_url(url)
     data = load_config()
-    data["backend_url"] = url.rstrip("/")
+    data["backend_url"] = url
     save_config(data)

@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from local_agent.app.api_client import AgentAPIClient
+from local_agent.app.errors import AgentAuthenticationError
 
 
 @pytest.fixture
@@ -82,10 +83,7 @@ def test_missing_agent_token_rejected(api_client):
         "local_agent.app.api_client.settings.AGENT_TOKEN.get_secret_value",
         return_value="",
     ):
-        with pytest.raises(
-            ValueError,
-            match="Agent authentication token",
-        ):
+        with pytest.raises(AgentAuthenticationError, match="AGENT_TOKEN"):
             client.submit_metrics({"cpu_usage": 25.0})
 
 
@@ -102,6 +100,44 @@ def test_api_client_handles_http_errors(api_client):
 
     with pytest.raises(httpx.HTTPStatusError):
         client.send_heartbeat()
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_authentication_http_errors_are_safe_and_permanent(api_client, status_code):
+    client, mock_http, _ = api_client
+    request = httpx.Request("POST", "https://backend.example.com/heartbeat")
+    response = httpx.Response(status_code, request=request)
+    mock_response = Mock()
+    mock_response.raise_for_status.side_effect = httpx.HTTPStatusError(
+        f"HTTP {status_code}", request=request, response=response
+    )
+    mock_http.post.return_value = mock_response
+
+    with pytest.raises(AgentAuthenticationError) as error:
+        client.send_heartbeat()
+
+    assert str(status_code) in str(error.value)
+    assert "test-agent-token" not in str(error.value)
+    assert "Bearer" not in str(error.value)
+    mock_http.post.assert_called_once()
+
+
+def test_corrected_credentials_are_used_by_explicitly_restarted_client(monkeypatch):
+    mock_settings = Mock()
+    mock_settings.AGENT_SERVER_URL = "https://backend.example.com"
+    mock_settings.AGENT_REQUEST_TIMEOUT_SECONDS = 15
+    token = Mock()
+    token.get_secret_value.return_value = "corrected-token"
+    mock_settings.AGENT_TOKEN = token
+    monkeypatch.setattr("local_agent.app.api_client.settings", mock_settings)
+    http_client = Mock()
+    http_client.post.return_value = Mock(json=lambda: {"status": "online"})
+    monkeypatch.setattr("local_agent.app.api_client.httpx.Client", Mock(return_value=http_client))
+
+    restarted_client = AgentAPIClient()
+    restarted_client.send_heartbeat()
+
+    assert http_client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer corrected-token"
 
 
 def test_get_pending_commands_success(api_client):
@@ -227,6 +263,46 @@ def test_closed_client_rejects_requests(api_client):
         client.send_heartbeat()
 
     mock_http.post.assert_not_called()
+
+
+def test_remote_http_url_rejected_before_client_creation(monkeypatch):
+    mock_settings = Mock()
+    mock_settings.AGENT_SERVER_URL = "http://192.168.1.20:8000"
+    mock_settings.AGENT_REQUEST_TIMEOUT_SECONDS = 15
+    monkeypatch.setattr("local_agent.app.api_client.settings", mock_settings)
+    client_factory = Mock()
+    monkeypatch.setattr("local_agent.app.api_client.httpx.Client", client_factory)
+
+    with pytest.raises(ValueError, match="HTTPS is required"):
+        AgentAPIClient()
+
+    client_factory.assert_not_called()
+
+
+def test_environment_agent_url_rejected_before_client_creation(monkeypatch):
+    from local_agent.app.config import AgentSettings
+
+    monkeypatch.setenv("AGENT_SERVER_URL", "http://api.example.com")
+    configured = AgentSettings(_env_file=None)
+    monkeypatch.setattr("local_agent.app.api_client.settings", configured)
+    client_factory = Mock()
+    monkeypatch.setattr("local_agent.app.api_client.httpx.Client", client_factory)
+
+    with pytest.raises(ValueError, match="HTTPS is required"):
+        AgentAPIClient()
+
+    client_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000", "https://api.example.com"])
+def test_agent_accepts_https_or_loopback_urls(monkeypatch, url):
+    mock_settings = Mock()
+    mock_settings.AGENT_SERVER_URL = url
+    mock_settings.AGENT_REQUEST_TIMEOUT_SECONDS = 15
+    monkeypatch.setattr("local_agent.app.api_client.settings", mock_settings)
+    monkeypatch.setattr("local_agent.app.api_client.httpx.Client", Mock())
+
+    assert AgentAPIClient().base_url == url
 
 
 def test_context_manager_closes_client(api_client):

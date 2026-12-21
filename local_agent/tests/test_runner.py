@@ -5,6 +5,10 @@ import httpx
 
 from local_agent.app import runner
 from local_agent.app.command_result_store import CommandResultStore
+from local_agent.app.errors import (
+    AgentAuthenticationError,
+    AUTHENTICATION_FAILURE_EXIT_CODE,
+)
 
 @pytest.fixture(autouse=True)
 def isolated_command_store(tmp_path, monkeypatch):
@@ -488,12 +492,88 @@ def test_runner_stops_on_non_retryable_backend_error(
         )
     )
 
-    with pytest.raises(
-        RuntimeError,
-        match="non-retryable backend error",
-    ):
+    with pytest.raises(AgentAuthenticationError, match="HTTP 401"):
         runner.run_agent()
 
     mock_client.report_capabilities.assert_called_once()
     mock_client.close.assert_called_once()
     mock_client.send_heartbeat.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_authentication_failure_stops_runner_and_closes_client(
+    mock_client_class, status_code
+):
+    mock_client = mock_client_class.return_value
+    request = httpx.Request("POST", "https://backend.example.com/capabilities")
+    response = httpx.Response(status_code, request=request)
+    mock_client.report_capabilities.side_effect = httpx.HTTPStatusError(
+        f"HTTP {status_code}; Bearer do-not-log", request=request, response=response
+    )
+
+    with pytest.raises(AgentAuthenticationError) as error:
+        runner.run_agent()
+
+    assert str(status_code) in str(error.value)
+    assert "do-not-log" not in str(error.value)
+    mock_client.report_capabilities.assert_called_once()
+    mock_client.send_heartbeat.assert_not_called()
+    mock_client.close.assert_called_once()
+
+
+def test_authentication_failure_has_distinct_supervisor_exit_and_safe_log(monkeypatch, caplog):
+    secret = "super-secret-agent-token"
+    monkeypatch.setattr(
+        runner,
+        "run_agent",
+        lambda: (_ for _ in ()).throw(
+            AgentAuthenticationError("Backend rejected agent authentication (HTTP 401). Check AGENT_TOKEN.")
+        ),
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        runner.main()
+
+    assert exit_info.value.code == AUTHENTICATION_FAILURE_EXIT_CODE
+    assert "authentication" in caplog.text.lower()
+    assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ReadTimeout("request timed out"),
+        httpx.HTTPStatusError(
+            "server error",
+            request=httpx.Request("POST", "https://backend.example.com/heartbeat"),
+            response=httpx.Response(
+                503,
+                request=httpx.Request("POST", "https://backend.example.com/heartbeat"),
+            ),
+        ),
+    ],
+)
+@patch("local_agent.app.runner.AgentAPIClient")
+def test_timeout_and_server_errors_keep_reconnect_behavior(
+    mock_client_class, failure
+):
+    mock_client = mock_client_class.return_value
+    mock_client.send_heartbeat.side_effect = failure
+
+    with (
+        patch.object(runner, "collect_system_metrics", return_value={}),
+        patch.object(runner, "collect_process_snapshot", return_value=[]),
+        patch.object(runner.settings, "AGENT_HEARTBEAT_INTERVAL_SECONDS", 1),
+        patch.object(runner.settings, "AGENT_METRIC_INTERVAL_SECONDS", 10000),
+        patch.object(runner.settings, "AGENT_PROCESS_INTERVAL_SECONDS", 10000),
+        patch.object(runner.settings, "AGENT_COMMAND_POLL_INTERVAL_SECONDS", 1),
+        patch.object(runner.time, "monotonic", return_value=1000.0),
+        patch.object(runner.time, "sleep", side_effect=StopRunnerLoop),
+    ):
+        with pytest.raises(StopRunnerLoop):
+            runner.run_agent()
+
+    mock_client.send_heartbeat.assert_called_once()
+    mock_client.get_pending_commands.assert_not_called()
+    mock_client.close.assert_called_once()

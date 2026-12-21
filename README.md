@@ -77,6 +77,17 @@ Upcoming development includes local agent capabilities, system monitoring, AI in
 - Auditable command and execution history.
 - No unrestricted AI-controlled system command execution.
 
+### API endpoint configuration
+
+Configure `COLLAB_AGENT_URL` for the CLI and MCP client, or set it with
+`collab-agent auth login --url <base-url>`. Desktop agents use
+`AGENT_SERVER_URL`. Remote endpoints must use HTTPS; HTTP is accepted only for
+`localhost` and IP loopback addresses such as `127.0.0.1` and `::1`. URLs with
+embedded credentials or unsupported schemes are rejected. For development on
+another machine or across a LAN, use an HTTPS endpoint with a trusted
+certificate (for example, a development reverse proxy); private LAN HTTP is
+not allowed.
+
 ## License
 
 License to be decided.
