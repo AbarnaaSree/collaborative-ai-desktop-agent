@@ -122,6 +122,7 @@ def create_team_membership(
     creator_id,
     member_id,
     team_name="Test Team",
+    role="member",
 ):
     """Create a team and add a specified member."""
 
@@ -142,7 +143,7 @@ def create_team_membership(
         membership = TeamMember(
             team_id=team.id,
             user_id=member_id,
-            role="member",
+            role=role,
         )
 
         db.add(membership)
@@ -185,7 +186,7 @@ def test_register_personal_agent_api(client):
 
 
 def test_register_agent_with_team_api(client):
-    """Test registering an agent as a team member."""
+    """Team owners can register agents into their shared workspace."""
 
     token, user_id = register_and_login(
         client,
@@ -195,6 +196,7 @@ def test_register_agent_with_team_api(client):
     team_id = create_team_membership(
         creator_id=user_id,
         member_id=user_id,
+        role="owner",
     )
 
     response = client.post(
@@ -230,6 +232,7 @@ def test_register_agent_for_non_member_api(client):
         creator_id=owner_id,
         member_id=owner_id,
         team_name="Private Team",
+        role="owner",
     )
 
     response = client.post(
@@ -248,8 +251,78 @@ def test_register_agent_for_non_member_api(client):
 
     assert response.status_code == 403
     assert response.json()["detail"] == (
-        "You are not a member of this team"
+        "You do not have permission to register an agent for this team"
     )
+
+
+@pytest.mark.parametrize("role", ["controller", "viewer", "member"])
+def test_team_roles_without_registration_permission_are_denied_api(
+    client,
+    role,
+):
+    token, user_id = register_and_login(
+        client,
+        f"team-{role}-register@example.com",
+    )
+    owner_token, owner_id = register_and_login(
+        client,
+        f"team-{role}-owner@example.com",
+    )
+    team_id = create_team_membership(
+        creator_id=owner_id,
+        member_id=user_id,
+        team_name=f"{role.title()} Registration Team",
+        role=role,
+    )
+
+    response = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Unauthorized Team Agent",
+            "hostname": "TEAM-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+            "team_id": team_id,
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "You do not have permission to register an agent for this team"
+    )
+
+
+def test_team_admin_can_register_agent_api(client):
+    token, admin_id = register_and_login(
+        client,
+        "team-admin-register@example.com",
+    )
+    _, owner_id = register_and_login(
+        client,
+        "team-admin-owner@example.com",
+    )
+    team_id = create_team_membership(
+        creator_id=owner_id,
+        member_id=admin_id,
+        team_name="Admin Registration Team",
+        role="admin",
+    )
+
+    response = client.post(
+        "/api/v1/agents/register",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "name": "Admin Team Agent",
+            "hostname": "ADMIN-PC",
+            "operating_system": "Windows 11",
+            "agent_version": "1.0.0",
+            "team_id": team_id,
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["team_id"] == team_id
 
 
 def test_register_agent_without_token_api(client):
@@ -1036,6 +1109,7 @@ def test_team_member_cannot_rotate_shared_agent_token(client):
         creator_id=owner_id,
         member_id=owner_id,
         team_name="Shared Token Team",
+        role="owner",
     )
 
     # Add the teammate to the owner's team.
@@ -2412,6 +2486,7 @@ def test_dashboard_team_member_can_view_shared_agent_api(client):
         creator_id=owner_id,
         member_id=owner_id,
         team_name="Dashboard Shared Team",
+        role="owner",
     )
 
     # Add the teammate to the owner's team.

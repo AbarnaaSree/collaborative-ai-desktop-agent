@@ -12,6 +12,7 @@ from app.models import Agent, TeamMember, AgentShare
 from app.schemas.agent import AgentRegistrationRequest
 from app.core.config import settings
 from app.services.activity_log_service import create_activity_log
+from app.services.team_service import get_team_role
 
 
 def register_agent(
@@ -21,18 +22,18 @@ def register_agent(
 ) -> tuple[Agent, str]:
     """Register a desktop agent and generate its authentication token."""
 
-    # Validate team membership when a team is specified
+    # Only team owners and admins may register shared agents. Use the
+    # existing role normalization so legacy ``member`` maps to controller.
     if agent_data.team_id is not None:
-        membership = db.scalar(
-            select(TeamMember).where(
-                TeamMember.team_id == agent_data.team_id,
-                TeamMember.user_id == registered_by,
-            )
+        team_role = get_team_role(
+            db=db,
+            team_id=agent_data.team_id,
+            user_id=registered_by,
         )
 
-        if membership is None:
+        if team_role not in {"owner", "admin"}:
             raise ValueError(
-                "You are not a member of this team"
+                "You do not have permission to register an agent for this team"
             )
 
     # Generate a secure authentication token

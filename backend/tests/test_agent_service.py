@@ -133,7 +133,7 @@ def test_register_personal_agent(db_session):
 
 
 def test_register_agent_with_team(db_session):
-    """Test registering an agent for a team member."""
+    """Test registering an agent for a team owner."""
 
     user = create_test_user(
         db_session,
@@ -153,7 +153,7 @@ def test_register_agent_with_team(db_session):
     membership = TeamMember(
         team_id=team.id,
         user_id=user.id,
-        role="member",
+        role="owner",
     )
 
     db_session.add(membership)
@@ -220,7 +220,7 @@ def test_reject_agent_registration_for_non_member(db_session):
 
     with pytest.raises(
         ValueError,
-        match="You are not a member of this team",
+        match="You do not have permission to register an agent for this team",
     ):
         register_agent(
             db_session,
