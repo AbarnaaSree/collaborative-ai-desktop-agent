@@ -1,11 +1,28 @@
 
 from math import ceil
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.core.config import settings
+
+
+def _set_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    """Enable FK checks before a new SQLite connection starts a transaction."""
+
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+    finally:
+        cursor.close()
+
+
+def configure_sqlite_foreign_keys(sqlalchemy_engine) -> None:
+    """Install per-connection FK enforcement on SQLite engines only."""
+
+    if sqlalchemy_engine.dialect.name == "sqlite":
+        event.listen(sqlalchemy_engine, "connect", _set_sqlite_foreign_keys)
 
 
 # Database connection configuration
@@ -42,6 +59,7 @@ if not (
     engine_options["pool_timeout"] = settings.HEALTH_CHECK_TIMEOUT_SECONDS
 
 engine = create_engine(settings.DATABASE_URL, **engine_options)
+configure_sqlite_foreign_keys(engine)
 
 
 # Create database session factory
