@@ -16,7 +16,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 # Import application database configuration
 from app.core.config import settings
-from app.core.database import Base
+from app.core.database import Base, configure_sqlite_foreign_keys
 import app.models  # noqa: F401
 
 
@@ -63,6 +63,9 @@ def run_migrations_online() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
+    # Alembic creates its own engine, separate from the application's engine.
+    # Apply the same per-connection SQLite FK enforcement before migration DDL.
+    configure_sqlite_foreign_keys(connectable)
 
     with connectable.connect() as connection:
         context.configure(

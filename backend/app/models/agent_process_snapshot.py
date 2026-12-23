@@ -8,6 +8,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
     true,
 )
@@ -58,6 +59,11 @@ class AgentProcessSnapshot(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint(
+            "agent_id",
+            "snapshot_uid",
+            name="uq_agent_process_snapshots_agent_uid",
+        ),
         Index(
             "ix_agent_process_snapshots_agent_recorded",
             "agent_id",

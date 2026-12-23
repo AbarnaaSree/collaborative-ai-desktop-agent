@@ -4,7 +4,7 @@ from app.models.team import Team, TeamMember
 from app.models.agent import Agent
 from app.models.agent_connection import AgentConnection
 from app.models.agent_metric import AgentMetric
-from app.models.agent_process import AgentProcess
+from app.models.agent_process import AgentProcess, AgentProcessLegacy
 from app.models.agent_command import AgentCommand
 from app.models.activity_log import ActivityLog
 from app.models.agent_session import AgentSession
@@ -31,6 +31,7 @@ __all__ = [
     "AgentConnection",
     "AgentMetric",
     "AgentProcess",
+    "AgentProcessLegacy",
     "AgentProcessSnapshot",
     "AgentCommand",
     "ActivityLog",

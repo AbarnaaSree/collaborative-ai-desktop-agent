@@ -28,6 +28,13 @@ Configure deployment liveness probes against `/health/live` and readiness
 probes against `/health/ready`; no deployment-specific probe configuration is
 included in this repository.
 
+## Operations documentation
+
+- [Database Migration Runbook](docs/DATABASE_MIGRATION_RUNBOOK.md)
+- [Data Retention Policy](docs/DATA_RETENTION_POLICY.md)
+- [Backup and Recovery Guide](docs/BACKUP_AND_RECOVERY.md)
+- [Deployment and Rollback Guide](docs/DEPLOYMENT_AND_ROLLBACK.md)
+
 An AI-powered desktop agent platform designed to monitor, understand, and automate desktop environments through intelligent, permission-controlled operations.
 
 ## Overview
