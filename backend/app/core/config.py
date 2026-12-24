@@ -1,7 +1,9 @@
 
+import ipaddress
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +16,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "Collaborative AI Desktop Agent"
     APP_ENV: str = "development"
+    FRONTEND_ORIGIN: str | None = None
 
     DATABASE_URL: str = "sqlite:///./agent_platform.db"
 
@@ -46,6 +49,70 @@ class Settings(BaseSettings):
     AUTH_REGISTRATION_IP_MAX_ATTEMPTS: int = Field(default=5, ge=1)
 
     JWT_SECRET_KEY: SecretStr
+
+    @field_validator("FRONTEND_ORIGIN", mode="before")
+    @classmethod
+    def validate_frontend_origin(cls, value: str | None) -> str | None:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            raise ValueError("FRONTEND_ORIGIN must be a valid HTTP(S) origin")
+
+        try:
+            origin = value.strip()
+            if "?" in origin or "#" in origin:
+                raise ValueError
+            parsed = urlsplit(origin)
+            hostname = parsed.hostname
+            # Accessing .port validates malformed and out-of-range ports.
+            port = parsed.port
+        except ValueError as error:
+            raise ValueError("FRONTEND_ORIGIN must be a valid HTTP(S) origin") from error
+
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or "*" in parsed.netloc
+        ):
+            raise ValueError("FRONTEND_ORIGIN must be a valid HTTP(S) origin")
+
+        scheme = parsed.scheme.lower()
+        if ":" in hostname:
+            try:
+                normalized_hostname = f"[{ipaddress.IPv6Address(hostname).compressed}]"
+            except ipaddress.AddressValueError as error:
+                raise ValueError("FRONTEND_ORIGIN must be a valid HTTP(S) origin") from error
+        else:
+            try:
+                normalized_hostname = hostname.encode("idna").decode("ascii").lower()
+            except UnicodeError as error:
+                raise ValueError("FRONTEND_ORIGIN must be a valid HTTP(S) origin") from error
+
+        default_port = 443 if scheme == "https" else 80
+        port_suffix = f":{port}" if port is not None and port != default_port else ""
+        return f"{scheme}://{normalized_hostname}{port_suffix}"
+
+    @model_validator(mode="after")
+    def require_frontend_origin_in_production(self):
+        if self.APP_ENV.strip().lower() in {"prod", "production"} and not self.FRONTEND_ORIGIN:
+            raise ValueError("FRONTEND_ORIGIN is required when APP_ENV is production")
+        if (
+            self.APP_ENV.strip().lower() in {"prod", "production"}
+            and self.FRONTEND_ORIGIN
+            and not self.FRONTEND_ORIGIN.startswith("https://")
+        ):
+            raise ValueError("FRONTEND_ORIGIN must use HTTPS in production")
+        return self
+
+    @property
+    def cors_allowed_origins(self) -> list[str]:
+        # Without this setting, local development uses Vite's same-origin proxy.
+        return [self.FRONTEND_ORIGIN] if self.FRONTEND_ORIGIN else []
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",

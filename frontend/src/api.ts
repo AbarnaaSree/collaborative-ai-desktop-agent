@@ -1,4 +1,6 @@
-const API_BASE = '/api/v1'
+import { resolveApiBase } from './api-url.js'
+
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_ORIGIN)
 export const API_SESSION_EXPIRED_EVENT = 'collaborative-agent:session-expired'
 
 async function apiError(response: Response, token: string): Promise<Error & { status: number }> {

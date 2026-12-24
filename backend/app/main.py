@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
+from app.core.cors import configure_cors
 from app.api.auth import router as auth_router
 from app.api.agents import router as agents_router
 from app.services.agent_monitor_service import monitor_agents
@@ -126,6 +127,7 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+configure_cors(app, settings.cors_allowed_origins)
 
 
 # Register API routers
